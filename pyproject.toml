@@ -1,0 +1,12 @@
+[project]
+name = "ai-debate-room"
+version = "0.1.0"
+description = "Configurable multi-LLM collaborative debate platform"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q"

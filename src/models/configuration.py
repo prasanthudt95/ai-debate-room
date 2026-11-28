@@ -1,0 +1,357 @@
+"""Pydantic models for the JSON configuration files in ``config/``.
+
+Every file is validated strictly (unknown keys are rejected) so that typos are
+reported at startup instead of being silently ignored.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+ID_PATTERN = r"^[a-z0-9][a-z0-9_.:-]*$"
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+def _duplicates(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    dupes: list[str] = []
+    for value in values:
+        if value in seen and value not in dupes:
+            dupes.append(value)
+        seen.add(value)
+    return dupes
+
+
+# --------------------------------------------------------------------------- #
+# models.json
+# --------------------------------------------------------------------------- #
+
+
+class ProviderType(str, Enum):
+    OPENAI_COMPATIBLE = "openai_compatible"
+    GEMINI = "gemini"
+    OLLAMA = "ollama"
+    MOCK = "mock"
+
+
+# Provider types that never need an API key.
+KEYLESS_PROVIDER_TYPES = {ProviderType.OLLAMA, ProviderType.MOCK}
+
+
+class Capability(str, Enum):
+    STREAMING = "streaming"
+    STREAM_USAGE = "stream_usage"  # token usage reported at the end of a stream
+    JSON_MODE = "json_mode"
+    SYSTEM_PROMPT = "system_prompt"
+    TEMPERATURE = "temperature"
+
+
+class ProviderConfig(StrictModel):
+    type: ProviderType
+    base_url: str | None = None
+    timeout_seconds: float = Field(default=60, gt=0, le=600)
+    max_retries: int = Field(default=2, ge=0, le=10)
+
+    @model_validator(mode="after")
+    def _base_url_required(self) -> ProviderConfig:
+        if self.type in {ProviderType.OPENAI_COMPATIBLE, ProviderType.OLLAMA} and not self.base_url:
+            raise ValueError(f"base_url is required for provider type '{self.type.value}'")
+        return self
+
+
+class ModelLimits(StrictModel):
+    max_input_tokens: int = Field(gt=0, description="Budget for the prompt sent on each turn.")
+    max_output_tokens: int = Field(gt=0, description="Default reply length limit.")
+    context_window: int = Field(gt=0, description="Model's total context size.")
+    max_output_tokens_cap: int = Field(gt=0, description="Highest output limit the model accepts.")
+
+    @model_validator(mode="after")
+    def _consistent(self) -> ModelLimits:
+        if self.max_output_tokens > self.max_output_tokens_cap:
+            raise ValueError(
+                f"max_output_tokens ({self.max_output_tokens}) exceeds "
+                f"max_output_tokens_cap ({self.max_output_tokens_cap})"
+            )
+        if self.max_input_tokens + self.max_output_tokens > self.context_window:
+            raise ValueError(
+                f"max_input_tokens + max_output_tokens ({self.max_input_tokens + self.max_output_tokens}) "
+                f"exceeds context_window ({self.context_window})"
+            )
+        return self
+
+
+class TemperatureConfig(StrictModel):
+    default: float = Field(ge=0.0, le=2.0)
+    min: float = Field(default=0.0, ge=0.0, le=2.0)
+    max: float = Field(default=2.0, ge=0.0, le=2.0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> TemperatureConfig:
+        if not (self.min <= self.default <= self.max):
+            raise ValueError(f"temperature must satisfy min <= default <= max (got {self.min}, {self.default}, {self.max})")
+        return self
+
+
+class Pricing(StrictModel):
+    input_per_1m_usd: float = Field(ge=0)
+    output_per_1m_usd: float = Field(ge=0)
+
+
+class Avatar(StrictModel):
+    emoji: str = Field(min_length=1, max_length=8)
+    color: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$")
+
+
+class ModelConfig(StrictModel):
+    id: str = Field(pattern=ID_PATTERN)
+    display_name: str = Field(min_length=1)
+    provider: str = Field(min_length=1, description="Key into ModelsFile.providers.")
+    provider_model_id: str = Field(min_length=1)
+    api_key_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]*$")
+    enabled: bool = True
+    capabilities: list[Capability] = Field(default_factory=list)
+    output_token_param: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    limits: ModelLimits
+    temperature: TemperatureConfig
+    pricing: Pricing | None = None
+    avatar: Avatar | None = None
+
+    def supports(self, capability: Capability) -> bool:
+        return capability in self.capabilities
+
+
+class ModelsFile(StrictModel):
+    schema_version: Literal[1]
+    allow_duplicate_models: bool = False
+    providers: dict[str, ProviderConfig] = Field(min_length=1)
+    models: list[ModelConfig] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _cross_checks(self) -> ModelsFile:
+        dupes = _duplicates([m.id for m in self.models])
+        if dupes:
+            raise ValueError(f"duplicate model ids: {', '.join(dupes)}")
+        for model in self.models:
+            provider = self.providers.get(model.provider)
+            if provider is None:
+                raise ValueError(
+                    f"model '{model.id}' uses unknown provider '{model.provider}' "
+                    f"(defined providers: {', '.join(sorted(self.providers))})"
+                )
+            if provider.type not in KEYLESS_PROVIDER_TYPES and not model.api_key_env:
+                raise ValueError(f"model '{model.id}' needs api_key_env for provider type '{provider.type.value}'")
+        return self
+
+
+# --------------------------------------------------------------------------- #
+# domains.json
+# --------------------------------------------------------------------------- #
+
+
+class PromptTemplate(StrictModel):
+    id: str = Field(pattern=ID_PATTERN)
+    name: str = Field(min_length=1)
+    description: str = ""
+    instructions: str = ""
+
+
+class Domain(StrictModel):
+    id: str = Field(pattern=ID_PATTERN)
+    display_name: str = Field(min_length=1)
+    description: str = ""
+    enabled: bool = True
+    is_custom: bool = False
+    default_instructions: str = ""
+    evaluation_criteria: list[str] = Field(default_factory=list)
+    prompt_templates: list[PromptTemplate] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _checks(self) -> Domain:
+        dupes = _duplicates([t.id for t in self.prompt_templates])
+        if dupes:
+            raise ValueError(f"domain '{self.id}' has duplicate template ids: {', '.join(dupes)}")
+        if not self.is_custom and not self.default_instructions.strip():
+            raise ValueError(f"domain '{self.id}' needs default_instructions (only custom domains may leave it empty)")
+        return self
+
+    def get_template(self, template_id: str) -> PromptTemplate:
+        for template in self.prompt_templates:
+            if template.id == template_id:
+                return template
+        raise KeyError(f"template '{template_id}' not found in domain '{self.id}'")
+
+
+class DomainsFile(StrictModel):
+    schema_version: Literal[1]
+    domains: list[Domain] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique(self) -> DomainsFile:
+        dupes = _duplicates([d.id for d in self.domains])
+        if dupes:
+            raise ValueError(f"duplicate domain ids: {', '.join(dupes)}")
+        return self
+
+
+class CustomDomainInput(StrictModel):
+    """A temporary domain the user defines at debate time (no file edits needed)."""
+
+    name: str = Field(min_length=1, max_length=100)
+    instructions: str = Field(min_length=1, max_length=5000)
+    evaluation_criteria: list[str] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- #
+# personalities.json
+# --------------------------------------------------------------------------- #
+
+
+class PersonalityBehaviour(StrictModel):
+    agreement_requires_justification: bool = False
+
+
+class Personality(StrictModel):
+    id: str = Field(pattern=ID_PATTERN)
+    name: str = Field(min_length=1)
+    short_label: str = Field(min_length=1, max_length=20)
+    enabled: bool = True
+    instructions: str = Field(min_length=1)
+    behaviour: PersonalityBehaviour = Field(default_factory=PersonalityBehaviour)
+
+
+class PersonalitiesFile(StrictModel):
+    schema_version: Literal[1]
+    personalities: list[Personality] = Field(min_length=1)
+    default_assignment: list[str] = Field(min_length=3, max_length=3)
+
+    @model_validator(mode="after")
+    def _checks(self) -> PersonalitiesFile:
+        dupes = _duplicates([p.id for p in self.personalities])
+        if dupes:
+            raise ValueError(f"duplicate personality ids: {', '.join(dupes)}")
+        enabled = {p.id for p in self.personalities if p.enabled}
+        missing = [pid for pid in self.default_assignment if pid not in enabled]
+        if missing:
+            raise ValueError(f"default_assignment refers to unknown or disabled personalities: {', '.join(missing)}")
+        return self
+
+
+# --------------------------------------------------------------------------- #
+# debate_settings.json
+# --------------------------------------------------------------------------- #
+
+
+class TurnKind(str, Enum):
+    OPENING = "opening"
+    REBUTTAL = "rebuttal"
+    FINAL_POSITION = "final_position"
+    FOLLOW_UP = "follow_up"
+
+
+class ParticipantsSettings(StrictModel):
+    count: Literal[3] = 3
+    display_names: list[str] = Field(min_length=3, max_length=3)
+
+    @field_validator("display_names")
+    @classmethod
+    def _unique_names(cls, names: list[str]) -> list[str]:
+        if len(set(names)) != len(names):
+            raise ValueError("participant display_names must be unique")
+        if any(not n.strip() for n in names):
+            raise ValueError("participant display_names must not be empty")
+        return names
+
+
+class RangeSetting(StrictModel):
+    default: int
+    min: int = Field(ge=1)
+    max: int
+
+    @model_validator(mode="after")
+    def _ordered(self) -> RangeSetting:
+        if not (self.min <= self.default <= self.max):
+            raise ValueError(f"must satisfy min <= default <= max (got {self.min}, {self.default}, {self.max})")
+        return self
+
+
+class TurnLimitSettings(StrictModel):
+    """Chat limit: when enabled, each model speaks at most ``max_turns_per_model`` times per debate."""
+
+    enabled: bool = False
+    max_turns_per_model: int = 5
+    min: int = Field(default=2, ge=1)
+    max: int = 30
+    counts: list[TurnKind] = Field(default_factory=lambda: list(TurnKind))
+
+    @model_validator(mode="after")
+    def _checks(self) -> TurnLimitSettings:
+        if not (self.min <= self.max_turns_per_model <= self.max):
+            raise ValueError(
+                f"max_turns_per_model must be between {self.min} and {self.max} (got {self.max_turns_per_model})"
+            )
+        if TurnKind.FINAL_POSITION in self.counts and TurnKind.OPENING in self.counts and self.min < 2:
+            raise ValueError("turn_limit.min must be at least 2 when both openings and final positions count")
+        return self
+
+
+class GenerationOverrides(StrictModel):
+    """Debate-wide overrides. ``null`` means: use each model's own default."""
+
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    max_input_tokens: int | None = Field(default=None, gt=0)
+
+
+class PhaseSettings(StrictModel):
+    peer_evaluation: bool = True
+    final_consensus: bool = True
+    synthesis_participant: int = Field(default=0, ge=0, le=2)
+
+
+class ReliabilitySettings(StrictModel):
+    request_timeout_seconds: float = Field(default=60, gt=0, le=600)
+    max_retries: int = Field(default=2, ge=0, le=10)
+    retry_backoff_seconds: float = Field(default=2.0, ge=0, le=60)
+    max_total_tokens_per_debate: int = Field(default=200_000, gt=0)
+
+
+class StreamingSettings(StrictModel):
+    enabled: bool = True
+
+
+class DebateSettings(StrictModel):
+    schema_version: Literal[1]
+    room_name: str = Field(default="AI Debate Room", min_length=1)
+    participants: ParticipantsSettings
+    rounds: RangeSetting
+    turn_limit: TurnLimitSettings = Field(default_factory=TurnLimitSettings)
+    generation_overrides: GenerationOverrides = Field(default_factory=GenerationOverrides)
+    phases: PhaseSettings = Field(default_factory=PhaseSettings)
+    reliability: ReliabilitySettings = Field(default_factory=ReliabilitySettings)
+    streaming: StreamingSettings = Field(default_factory=StreamingSettings)
+
+
+# --------------------------------------------------------------------------- #
+# Resolved per-participant generation settings
+# --------------------------------------------------------------------------- #
+
+
+class ParticipantOverrides(StrictModel):
+    """Values a user picks for one participant in the UI. ``None`` = not set."""
+
+    temperature: float | None = None
+    max_output_tokens: int | None = None
+    max_input_tokens: int | None = None
+
+
+class GenerationSettings(StrictModel):
+    temperature: float | None  # None when the model does not accept a temperature
+    max_output_tokens: int
+    max_input_tokens: int
+    adjustments: list[str] = Field(default_factory=list)  # human-readable notes about clamping

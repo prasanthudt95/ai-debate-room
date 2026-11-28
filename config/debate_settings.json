@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "room_name": "AI Debate Room",
+  "participants": {
+    "count": 3,
+    "display_names": ["Model Alpha", "Model Beta", "Model Gamma"]
+  },
+  "rounds": { "default": 3, "min": 1, "max": 10 },
+  "turn_limit": {
+    "enabled": false,
+    "max_turns_per_model": 5,
+    "min": 2,
+    "max": 30,
+    "counts": ["opening", "rebuttal", "final_position", "follow_up"]
+  },
+  "generation_overrides": {
+    "temperature": null,
+    "max_output_tokens": null,
+    "max_input_tokens": null
+  },
+  "phases": {
+    "peer_evaluation": true,
+    "final_consensus": true,
+    "synthesis_participant": 0
+  },
+  "reliability": {
+    "request_timeout_seconds": 60,
+    "max_retries": 2,
+    "retry_backoff_seconds": 2.0,
+    "max_total_tokens_per_debate": 200000
+  },
+  "streaming": { "enabled": true }
+}

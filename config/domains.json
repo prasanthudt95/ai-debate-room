@@ -1,0 +1,236 @@
+{
+  "schema_version": 1,
+  "domains": [
+    {
+      "id": "general",
+      "display_name": "General Discussion",
+      "description": "Open questions on any topic.",
+      "enabled": true,
+      "is_custom": false,
+      "default_instructions": "Discuss the question clearly and fairly. Support claims with reasoning and examples, and separate facts from opinions.",
+      "evaluation_criteria": ["Clarity", "Fairness to opposing views"],
+      "prompt_templates": [
+        {
+          "id": "critical_analysis",
+          "name": "Critical Analysis",
+          "description": "Examine the question from several angles and test each claim.",
+          "instructions": "Break the question into its key claims. Test each claim for evidence and logic, and point out hidden assumptions."
+        },
+        {
+          "id": "pros_cons",
+          "name": "Pros and Cons Analysis",
+          "description": "Weigh the advantages and disadvantages of each option.",
+          "instructions": "List the main options. For each, give the strongest advantages and disadvantages, then say which trade-off you would accept and why."
+        }
+      ]
+    },
+    {
+      "id": "ai_ml",
+      "display_name": "Artificial Intelligence and Machine Learning",
+      "description": "Models, training, evaluation, deployment and responsible AI.",
+      "enabled": true,
+      "is_custom": false,
+      "default_instructions": "Ground arguments in how ML systems behave in practice: data quality, evaluation methodology, failure modes, cost and safety.",
+      "evaluation_criteria": ["Methodological soundness", "Awareness of failure modes"],
+      "prompt_templates": [
+        {
+          "id": "technical_problem_solving",
+          "name": "Technical Problem Solving",
+          "description": "Find a workable solution to a concrete ML problem.",
+          "instructions": "Clarify the problem and success metric, propose an approach, and explain how you would evaluate it and what could go wrong."
+        },
+        {
+          "id": "architecture_review",
+          "name": "Architecture Review",
+          "description": "Review an ML system or pipeline design.",
+          "instructions": "Review the proposed ML system end to end: data, training, evaluation, serving, monitoring. Identify weak points and suggest concrete improvements."
+        },
+        {
+          "id": "innovation",
+          "name": "Innovation and Brainstorming",
+          "description": "Generate and refine new ideas.",
+          "instructions": "Propose several distinct approaches, including at least one unconventional one, then refine the most promising."
+        }
+      ]
+    },
+    {
+      "id": "software_engineering",
+      "display_name": "Software Engineering",
+      "description": "Design, architecture, code quality, testing and delivery.",
+      "enabled": true,
+      "is_custom": false,
+      "default_instructions": "Focus on maintainability, correctness, scalability and team practicality. Prefer concrete designs and trade-offs over generic advice.",
+      "evaluation_criteria": ["Maintainability", "Scalability", "Practicality for the team"],
+      "prompt_templates": [
+        {
+          "id": "architecture_review",
+          "name": "Architecture Review",
+          "description": "Assess a proposed design for weaknesses and improvements.",
+          "instructions": "Review the architecture. Identify single points of failure, coupling, scaling limits and operational risks, and propose specific changes."
+        },
+        {
+          "id": "technical_problem_solving",
+          "name": "Technical Problem Solving",
+          "description": "Find a workable solution to a concrete engineering problem.",
+          "instructions": "State the root cause or core difficulty, propose a solution, and explain how it would be implemented, tested and rolled out."
+        },
+        {
+          "id": "pros_cons",
+          "name": "Pros and Cons Analysis",
+          "description": "Compare technologies, patterns or approaches.",
+          "instructions": "Compare the options on cost, complexity, performance, ecosystem and long-term maintenance, then recommend one for the stated context."
+        }
+      ]
+    },
+    {
+      "id": "data_science",
+      "display_name": "Data Science and Analytics",
+      "description": "Analysis, statistics, experimentation and data platforms.",
+      "enabled": true,
+      "is_custom": false,
+      "default_instructions": "Be rigorous about data quality, statistical validity, bias and how results would be used to make decisions.",
+      "evaluation_criteria": ["Statistical rigour", "Data quality awareness"],
+      "prompt_templates": [
+        {
+          "id": "critical_analysis",
+          "name": "Critical Analysis",
+          "description": "Scrutinise an analysis, metric or conclusion.",
+          "instructions": "Check the data source, sampling, metric definitions and causal claims. Point out confounders and suggest how to validate the conclusion."
+        },
+        {
+          "id": "technical_problem_solving",
+          "name": "Technical Problem Solving",
+          "description": "Design an analysis or data solution.",
+          "instructions": "Define the question, the data needed, the method and how success is measured. Flag the main risks to validity."
+        }
+      ]
+    },
+    {
+      "id": "telecom_networking",
+      "display_name": "Telecom and Networking",
+      "description": "Network architecture, operations, monitoring and protocols.",
+      "enabled": true,
+      "is_custom": false,
+      "default_instructions": "Ground arguments in operational reality: scale, reliability, latency, vendor constraints, standards and the cost of outages.",
+      "evaluation_criteria": ["Operational feasibility", "Reliability impact"],
+      "prompt_templates": [
+        {
+          "id": "architecture_review",
+          "name": "Architecture Review",
+          "description": "Assess a network design for weaknesses and improvements.",
+          "instructions": "Review the proposed network architecture. Identify single points of failure, capacity limits, security gaps and operational burden, and propose improvements."
+        },
+        {
+          "id": "technical_problem_solving",
+          "name": "Technical Problem Solving",
+          "description": "Diagnose and solve a networking problem.",
+          "instructions": "Work from symptoms to likely causes, propose diagnostic steps, and recommend a fix with its operational risk."
+        },
+        {
+          "id": "strategic_decision",
+          "name": "Strategic Decision Making",
+          "description": "Decide on a technology or operating-model direction.",
+          "instructions": "Compare the strategic options on cost, risk, skills, vendor lock-in and time to value, and recommend a path with milestones."
+        }
+      ]
+    },
+    {
+      "id": "business_strategy",
+      "display_name": "Business and Strategy",
+      "description": "Markets, competition, growth, operations and organisation.",
+      "enabled": true,
+      "is_custom": false,
+      "default_instructions": "Reason about customers, competitors, economics and execution. Make assumptions explicit and quantify where possible.",
+      "evaluation_criteria": ["Commercial realism", "Clarity of recommendation"],
+      "prompt_templates": [
+        {
+          "id": "strategic_decision",
+          "name": "Strategic Decision Making",
+          "description": "Choose between strategic options.",
+          "instructions": "Lay out the options, the criteria that matter, and the evidence for each. Recommend one, with the conditions that would change your mind."
+        },
+        {
+          "id": "pros_cons",
+          "name": "Pros and Cons Analysis",
+          "description": "Weigh an initiative or decision.",
+          "instructions": "Give the strongest arguments for and against, including second-order effects, then state your overall judgement."
+        },
+        {
+          "id": "innovation",
+          "name": "Innovation and Brainstorming",
+          "description": "Generate new business ideas or improvements.",
+          "instructions": "Propose several ideas, assess each for value and feasibility, and develop the best one further."
+        }
+      ]
+    },
+    {
+      "id": "finance",
+      "display_name": "Finance",
+      "description": "Corporate finance, investing, risk and personal finance concepts.",
+      "enabled": true,
+      "is_custom": false,
+      "default_instructions": "Be precise with numbers and assumptions, consider risk and time horizons, and note that the discussion is not personal financial advice.",
+      "evaluation_criteria": ["Numerical accuracy", "Risk awareness"],
+      "prompt_templates": [
+        {
+          "id": "critical_analysis",
+          "name": "Critical Analysis",
+          "description": "Scrutinise a financial claim, plan or model.",
+          "instructions": "Check the assumptions, the arithmetic and the sensitivity of the conclusion to key inputs. Identify the biggest risks."
+        },
+        {
+          "id": "pros_cons",
+          "name": "Pros and Cons Analysis",
+          "description": "Compare financial options.",
+          "instructions": "Compare the options on return, risk, liquidity, cost and complexity, and say which suits which situation."
+        }
+      ]
+    },
+    {
+      "id": "science_technology",
+      "display_name": "Science and Technology",
+      "description": "Scientific questions, emerging technologies and their impact.",
+      "enabled": true,
+      "is_custom": false,
+      "default_instructions": "Distinguish established evidence from hypotheses. Cite the kind of evidence that supports each claim and note open questions.",
+      "evaluation_criteria": ["Scientific accuracy", "Use of evidence"],
+      "prompt_templates": [
+        {
+          "id": "critical_analysis",
+          "name": "Critical Analysis",
+          "description": "Assess a scientific claim or technology.",
+          "instructions": "Evaluate the evidence, its quality and its limits. Separate what is known from what is speculative."
+        },
+        {
+          "id": "innovation",
+          "name": "Innovation and Brainstorming",
+          "description": "Explore applications and future directions.",
+          "instructions": "Propose applications or research directions, assess their feasibility and timeline, and identify the key obstacles."
+        }
+      ]
+    },
+    {
+      "id": "custom",
+      "display_name": "Other / Custom Domain",
+      "description": "Name your own domain and give your own instructions at debate time.",
+      "enabled": true,
+      "is_custom": true,
+      "default_instructions": "",
+      "evaluation_criteria": [],
+      "prompt_templates": [
+        {
+          "id": "open_debate",
+          "name": "Open Debate",
+          "description": "Use only your custom instructions.",
+          "instructions": ""
+        },
+        {
+          "id": "critical_analysis",
+          "name": "Critical Analysis",
+          "description": "Examine the question from several angles and test each claim.",
+          "instructions": "Break the question into its key claims. Test each claim for evidence and logic, and point out hidden assumptions."
+        }
+      ]
+    }
+  ]
+}

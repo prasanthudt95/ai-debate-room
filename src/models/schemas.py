@@ -102,3 +102,92 @@ class StreamChunk(BaseModel):
     delta: str = ""
     done: bool = False
     response: LLMResponse | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Debate structures
+# --------------------------------------------------------------------------- #
+
+import uuid  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+
+from src.models.configuration import GenerationSettings, ModelConfig, Personality, TurnKind  # noqa: E402
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class SpeakerType(str, Enum):
+    USER = "user"
+    PARTICIPANT = "participant"
+    SYSTEM = "system"
+
+
+class MessageStatus(str, Enum):
+    OK = "ok"
+    ERROR = "error"  # the model call failed; content is an error notice, never model text
+    SKIPPED = "skipped"  # the turn did not run (chat limit or token budget reached)
+
+
+class DebateMessage(BaseModel):
+    """One entry in the shared chat timeline."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str = Field(default_factory=_new_id)
+    speaker: SpeakerType
+    display_name: str
+    content: str
+    participant_index: int | None = None
+    model_id: str | None = None
+    kind: TurnKind | None = None
+    round: int | None = None
+    status: MessageStatus = MessageStatus.OK
+    error_type: str | None = None
+    usage: TokenUsage | None = None
+    latency_ms: float | None = None
+    created_at: datetime = Field(default_factory=_now)
+
+    @property
+    def is_model_text(self) -> bool:
+        """True only for real model output that other participants may see."""
+        return self.speaker is SpeakerType.PARTICIPANT and self.status is MessageStatus.OK
+
+
+class Participant(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    index: int = Field(ge=0)
+    display_name: str
+    model: ModelConfig
+    personality: Personality
+    settings: GenerationSettings
+
+
+class EventType(str, Enum):
+    PHASE_STARTED = "phase_started"
+    TURN_STARTED = "turn_started"
+    TOKEN = "token"
+    TURN_COMPLETED = "turn_completed"
+    TURN_FAILED = "turn_failed"
+    TURN_SKIPPED = "turn_skipped"
+    PHASE_COMPLETED = "phase_completed"
+
+
+class DebateEvent(BaseModel):
+    """What the engine reports while it runs. The UI renders these as they arrive."""
+
+    model_config = ConfigDict(frozen=True)
+
+    type: EventType
+    session_id: str
+    phase: TurnKind | None = None
+    participant_index: int | None = None
+    delta: str = ""
+    message: DebateMessage | None = None
+    detail: str | None = None

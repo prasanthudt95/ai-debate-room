@@ -3,6 +3,7 @@
     python -m src.main check                 validate config/ and report missing API keys
     python -m src.main list                  list enabled models, domains and personalities
     python -m src.main ping MODEL_ID         send one real request to a configured model
+    python -m src.main openings --models A B C --topic "..."   run the three opening arguments
 """
 
 from __future__ import annotations
@@ -15,8 +16,11 @@ import sys
 from dotenv import load_dotenv
 
 from src.config.config_loader import ConfigError, load_config, missing_api_keys, resolve_generation_settings
-from src.models.schemas import ChatMessage, LLMRequest, Role
+from src.models.configuration import ProviderConfig, ProviderType
+from src.models.schemas import ChatMessage, EventType, LLMRequest, Role
+from src.orchestration.debate_engine import DebateEngine, DebateSetup, DebateSetupError
 from src.providers.base import ProviderError
+from src.providers.mock_provider import MockProvider
 from src.providers.provider_factory import build_provider
 
 
@@ -90,6 +94,45 @@ async def _ping(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _openings(args: argparse.Namespace) -> int:
+    config = load_config(args.config_dir)
+    builder = None
+    if args.mock:
+        def builder(cfg, model_id):  # offline demo: no API keys, canned replies
+            model = cfg.get_model(model_id)
+            return MockProvider(
+                model,
+                ProviderConfig(type=ProviderType.MOCK),
+                default_reply=f"(mock) {model.display_name} opening: a hybrid approach balances risk and benefit.",
+            )
+
+    engine = DebateEngine(config, provider_builder=builder)
+    setup = DebateSetup(
+        domain_id=args.domain,
+        template_id=args.template,
+        model_ids=args.models,
+        stream=not args.no_stream,
+    )
+    session = engine.start_debate(setup, args.topic)
+    names = {p.index: f"{p.display_name} [{p.personality.short_label} | {p.model.display_name}]" for p in session.participants}
+    print(f"Session {session.id}\nTopic: {args.topic}\n")
+    try:
+        async for event in engine.run_openings(session):
+            name = names.get(event.participant_index, "")
+            if event.type is EventType.TURN_STARTED:
+                print(f"... {name} is thinking")
+            elif event.type is EventType.TURN_COMPLETED and event.message:
+                m = event.message
+                label = "estimated" if m.usage and m.usage.estimated else "reported"
+                print(f"\n=== {name}  ({m.latency_ms:.0f} ms, {m.usage.total_tokens if m.usage else 0} tokens {label})\n{m.content}\n")
+            elif event.type in (EventType.TURN_FAILED, EventType.TURN_SKIPPED) and event.message:
+                print(f"\n!!! {name}: {event.message.content}\n    detail: {event.detail}\n")
+    finally:
+        await engine.sessions.close_all()
+    print(f"Total tokens: {session.total_tokens}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ai-debate-room")
     parser.add_argument("--config-dir", default=None, help="folder with the JSON config (default: ./config)")
@@ -102,6 +145,13 @@ def main(argv: list[str] | None = None) -> int:
     ping.add_argument("--prompt", default="In one sentence, what is a multi-agent debate?")
     ping.add_argument("--max-tokens", type=int, default=100)
     ping.add_argument("--no-stream", action="store_true")
+    openings = sub.add_parser("openings", help="run the three opening arguments for a topic")
+    openings.add_argument("--models", nargs=3, required=True, metavar="MODEL_ID")
+    openings.add_argument("--topic", required=True)
+    openings.add_argument("--domain", default="general")
+    openings.add_argument("--template", default=None)
+    openings.add_argument("--no-stream", action="store_true")
+    openings.add_argument("--mock", action="store_true", help="use canned replies; no API keys needed")
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -115,7 +165,12 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_check(args)
         if args.command == "list":
             return _cmd_list(args)
+        if args.command == "openings":
+            return asyncio.run(_openings(args))
         return asyncio.run(_ping(args))
+    except DebateSetupError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return 2

@@ -29,6 +29,7 @@ from src.models.configuration import (
     ParticipantOverrides,
     PersonalitiesFile,
     Personality,
+    PromptsFile,
     PromptTemplate,
     ProviderConfig,
 )
@@ -43,6 +44,7 @@ CONFIG_FILES = {
     "domains": "domains.json",
     "personalities": "personalities.json",
     "debate_settings": "debate_settings.json",
+    "prompts": "prompts.json",
 }
 
 
@@ -109,6 +111,7 @@ class AppConfig:
     domains_file: DomainsFile
     personalities_file: PersonalitiesFile
     debate_settings: DebateSettings
+    prompts: PromptsFile
     config_dir: Path
 
     # ---- models ----------------------------------------------------------
@@ -174,6 +177,7 @@ def load_config(config_dir: str | Path | None = None) -> AppConfig:
     domains = _load_file(directory / CONFIG_FILES["domains"], DomainsFile, problems)
     personalities = _load_file(directory / CONFIG_FILES["personalities"], PersonalitiesFile, problems)
     settings = _load_file(directory / CONFIG_FILES["debate_settings"], DebateSettings, problems)
+    prompts = _load_file(directory / CONFIG_FILES["prompts"], PromptsFile, problems)
 
     # Cross-file and "is the app usable" checks.
     if models is not None:
@@ -195,8 +199,8 @@ def load_config(config_dir: str | Path | None = None) -> AppConfig:
         logger.error("%s", error)
         raise error
 
-    assert models and domains and personalities and settings  # for type checkers
-    config = AppConfig(models, domains, personalities, settings, directory)
+    assert models and domains and personalities and settings and prompts  # for type checkers
+    config = AppConfig(models, domains, personalities, settings, prompts, directory)
     logger.info(
         "Loaded config from %s: %d enabled models, %d enabled domains, %d personalities",
         directory,

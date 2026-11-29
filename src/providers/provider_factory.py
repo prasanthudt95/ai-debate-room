@@ -12,13 +12,17 @@ from typing import Any
 from src.config.config_loader import AppConfig, require_api_keys
 from src.models.configuration import ModelConfig, ProviderConfig, ProviderType
 from src.providers.base import BaseProvider, ProviderNotImplementedError
+from src.providers.gemini_provider import GeminiProvider
 from src.providers.mock_provider import MockProvider
+from src.providers.ollama_provider import OllamaProvider
 from src.providers.openai_provider import OpenAICompatibleProvider
 
 ProviderBuilder = Callable[[ModelConfig, ProviderConfig, str | None, dict[str, Any]], BaseProvider]
 
 _REGISTRY: dict[ProviderType, ProviderBuilder] = {
     ProviderType.OPENAI_COMPATIBLE: lambda m, p, key, kw: OpenAICompatibleProvider(m, p, api_key=key, **kw),
+    ProviderType.GEMINI: lambda m, p, key, kw: GeminiProvider(m, p, api_key=key, **kw),
+    ProviderType.OLLAMA: lambda m, p, key, kw: OllamaProvider(m, p, **kw),
     ProviderType.MOCK: lambda m, p, key, kw: MockProvider(m, p, **kw),
 }
 

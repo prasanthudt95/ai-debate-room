@@ -27,7 +27,9 @@ from src.providers.base import (
     ProviderUnavailableError,
     RateLimitError,
 )
+from src.providers.gemini_provider import GeminiProvider
 from src.providers.mock_provider import MockProvider
+from src.providers.ollama_provider import OllamaProvider
 from src.providers.openai_provider import OpenAICompatibleProvider
 from src.providers.provider_factory import build_provider
 from tests.conftest import no_sleep
@@ -199,7 +201,24 @@ async def test_factory_refuses_missing_key(app_config):
         build_provider(app_config, "gpt-4o-mini", env={})
 
 
-async def test_factory_reports_providers_not_built_yet(app_config):
+async def test_factory_builds_gemini_and_ollama(app_config, edit_config):
+    gemini = build_provider(app_config, "gemini-2.5-flash", env={"GEMINI_API_KEY": "x"})
+    assert isinstance(gemini, GeminiProvider)
+    await gemini.aclose()
+
+    def enable_ollama(data):
+        data["models"][-1]["enabled"] = True
+
+    config = load_config(edit_config("models.json", enable_ollama))
+    ollama = build_provider(config, "ollama-llama3.1-8b", env={})  # no key needed
+    assert isinstance(ollama, OllamaProvider)
+    await ollama.aclose()
+
+
+async def test_factory_reports_unregistered_provider_type(app_config, monkeypatch):
+    from src.providers import provider_factory
+
+    monkeypatch.delitem(provider_factory._REGISTRY, ProviderType.GEMINI)
     with pytest.raises(ProviderNotImplementedError, match="gemini"):
         build_provider(app_config, "gemini-2.5-flash", env={"GEMINI_API_KEY": "x"})
 

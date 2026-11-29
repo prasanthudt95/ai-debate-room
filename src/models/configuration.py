@@ -355,3 +355,71 @@ class GenerationSettings(StrictModel):
     max_output_tokens: int
     max_input_tokens: int
     adjustments: list[str] = Field(default_factory=list)  # human-readable notes about clamping
+
+
+# --------------------------------------------------------------------------- #
+# prompts.json
+# --------------------------------------------------------------------------- #
+
+import string as _string  # noqa: E402
+
+PARTICIPANT_PLACEHOLDERS = frozenset(
+    {
+        "display_name",
+        "model_name",
+        "personality_name",
+        "personality_instructions",
+        "domain_name",
+        "domain_instructions",
+        "template_name",
+        "template_instructions",
+        "roster",
+        "max_output_tokens",
+    }
+)
+PHASE_PLACEHOLDERS = PARTICIPANT_PLACEHOLDERS | {"topic", "round", "total_rounds", "turns_left"}
+
+
+def template_fields(template: str) -> set[str]:
+    """Return the ``{placeholder}`` names used in a format string."""
+    return {field for _, field, _, _ in _string.Formatter().parse(template) if field}
+
+
+def _check_placeholders(template: str, allowed: frozenset[str] | set[str], where: str) -> None:
+    try:
+        unknown = template_fields(template) - set(allowed)
+    except ValueError as exc:  # unbalanced braces
+        raise ValueError(f"{where}: invalid template ({exc})") from exc
+    if unknown:
+        raise ValueError(f"{where}: unknown placeholder(s) {sorted(unknown)}; allowed: {sorted(allowed)}")
+
+
+class TranscriptPrompts(StrictModel):
+    participant_label: str = "{display_name} ({personality_name})"
+    user_label: str = "User"
+    trimmed_notice: str = "[{count} earlier message(s) omitted]"
+
+    @model_validator(mode="after")
+    def _placeholders(self) -> TranscriptPrompts:
+        _check_placeholders(self.participant_label, {"display_name", "personality_name", "model_name"}, "participant_label")
+        _check_placeholders(self.user_label, set(), "user_label")
+        _check_placeholders(self.trimmed_notice, {"count", "display_name"}, "trimmed_notice")
+        return self
+
+
+class PromptsFile(StrictModel):
+    schema_version: Literal[1]
+    system: str = Field(min_length=1)
+    phases: dict[TurnKind, str]
+    transcript: TranscriptPrompts = Field(default_factory=TranscriptPrompts)
+
+    @model_validator(mode="after")
+    def _checks(self) -> PromptsFile:
+        _check_placeholders(self.system, PARTICIPANT_PLACEHOLDERS, "system")
+        if TurnKind.OPENING not in self.phases:
+            raise ValueError("phases.opening is required")
+        for kind, text in self.phases.items():
+            if not text.strip():
+                raise ValueError(f"phases.{kind.value} must not be empty")
+            _check_placeholders(text, PHASE_PLACEHOLDERS, f"phases.{kind.value}")
+        return self

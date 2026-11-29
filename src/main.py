@@ -4,6 +4,7 @@
     python -m src.main list                  list enabled models, domains and personalities
     python -m src.main ping MODEL_ID         send one real request to a configured model
     python -m src.main openings --models A B C --topic "..."   run the three opening arguments
+    python -m src.main debate --models A B C --topic "..." [--rounds N] [--chat-limit N] [--follow-up "..."]
 """
 
 from __future__ import annotations
@@ -94,42 +95,74 @@ async def _ping(args: argparse.Namespace) -> int:
     return 0
 
 
-async def _openings(args: argparse.Namespace) -> int:
-    config = load_config(args.config_dir)
-    builder = None
-    if args.mock:
-        def builder(cfg, model_id):  # offline demo: no API keys, canned replies
-            model = cfg.get_model(model_id)
-            return MockProvider(
-                model,
-                ProviderConfig(type=ProviderType.MOCK),
-                default_reply=f"(mock) {model.display_name} opening: a hybrid approach balances risk and benefit.",
-            )
+def _mock_builder(cfg, model_id):
+    """Offline demo provider: canned replies, no API keys."""
+    model = cfg.get_model(model_id)
+    counter = {"n": 0}
 
-    engine = DebateEngine(config, provider_builder=builder)
+    def reply(request):
+        counter["n"] += 1
+        return f"(mock reply {counter['n']} from {model.display_name})"
+
+    return MockProvider(model, ProviderConfig(type=ProviderType.MOCK), script=[reply] * 1000)
+
+
+PHASE_TITLES = {
+    "opening": "OPENING ARGUMENTS",
+    "rebuttal": "DEBATE ROUNDS",
+    "final_position": "FINAL POSITIONS",
+    "follow_up": "FOLLOW-UP",
+}
+
+
+async def _print_events(events, names: dict[int, str]) -> None:
+    async for event in events:
+        name = names.get(event.participant_index, "")
+        if event.type is EventType.PHASE_STARTED:
+            print(f"\n########## {PHASE_TITLES.get(event.phase.value, event.phase.value)} ##########")
+            if event.detail:
+                print(f"(note) {event.detail}")
+        elif event.type is EventType.TURN_STARTED:
+            print(f"... {name} is thinking")
+        elif event.type is EventType.TURN_COMPLETED and event.message:
+            m = event.message
+            label = "estimated" if m.usage and m.usage.estimated else "reported"
+            where = f"round {m.round}, " if m.round else ""
+            tokens = m.usage.total_tokens if m.usage else 0
+            print(f"\n=== {name}  ({where}{m.latency_ms:.0f} ms, {tokens} tokens {label})\n{m.content}\n")
+        elif event.type in (EventType.TURN_FAILED, EventType.TURN_SKIPPED) and event.message:
+            print(f"\n!!! {name}: {event.message.content}\n    detail: {event.detail}\n")
+
+
+async def _debate(args: argparse.Namespace) -> int:
+    config = load_config(args.config_dir)
+    engine = DebateEngine(config, provider_builder=_mock_builder if args.mock else None)
     setup = DebateSetup(
         domain_id=args.domain,
         template_id=args.template,
         model_ids=args.models,
+        rounds=getattr(args, "rounds", None),
+        turn_limit_enabled=True if getattr(args, "chat_limit", None) else None,
+        max_turns_per_model=getattr(args, "chat_limit", None),
         stream=not args.no_stream,
     )
     session = engine.start_debate(setup, args.topic)
-    names = {p.index: f"{p.display_name} [{p.personality.short_label} | {p.model.display_name}]" for p in session.participants}
-    print(f"Session {session.id}\nTopic: {args.topic}\n")
+    names = {
+        p.index: f"{p.display_name} [{p.personality.short_label} | {p.model.display_name}]"
+        for p in session.participants
+    }
+    print(f"Session {session.id}\nTopic: {args.topic}")
     try:
-        async for event in engine.run_openings(session):
-            name = names.get(event.participant_index, "")
-            if event.type is EventType.TURN_STARTED:
-                print(f"... {name} is thinking")
-            elif event.type is EventType.TURN_COMPLETED and event.message:
-                m = event.message
-                label = "estimated" if m.usage and m.usage.estimated else "reported"
-                print(f"\n=== {name}  ({m.latency_ms:.0f} ms, {m.usage.total_tokens if m.usage else 0} tokens {label})\n{m.content}\n")
-            elif event.type in (EventType.TURN_FAILED, EventType.TURN_SKIPPED) and event.message:
-                print(f"\n!!! {name}: {event.message.content}\n    detail: {event.detail}\n")
+        if args.command == "openings":
+            await _print_events(engine.run_openings(session), names)
+        else:
+            await _print_events(engine.run_debate(session), names)
+            for message in args.follow_up or []:
+                print(f"\n>>> User: {message}")
+                await _print_events(engine.send_message(session, message), names)
     finally:
         await engine.sessions.close_all()
-    print(f"Total tokens: {session.total_tokens}")
+    print(f"\nTotal tokens: {session.total_tokens}   Turns used per model: {session.turn_counter.used}")
     return 0
 
 
@@ -145,13 +178,21 @@ def main(argv: list[str] | None = None) -> int:
     ping.add_argument("--prompt", default="In one sentence, what is a multi-agent debate?")
     ping.add_argument("--max-tokens", type=int, default=100)
     ping.add_argument("--no-stream", action="store_true")
-    openings = sub.add_parser("openings", help="run the three opening arguments for a topic")
-    openings.add_argument("--models", nargs=3, required=True, metavar="MODEL_ID")
-    openings.add_argument("--topic", required=True)
-    openings.add_argument("--domain", default="general")
-    openings.add_argument("--template", default=None)
-    openings.add_argument("--no-stream", action="store_true")
-    openings.add_argument("--mock", action="store_true", help="use canned replies; no API keys needed")
+    for command, help_text in (
+        ("openings", "run only the three opening arguments"),
+        ("debate", "run a full debate: openings, rounds and final positions"),
+    ):
+        p = sub.add_parser(command, help=help_text)
+        p.add_argument("--models", nargs=3, required=True, metavar="MODEL_ID")
+        p.add_argument("--topic", required=True)
+        p.add_argument("--domain", default="general")
+        p.add_argument("--template", default=None)
+        p.add_argument("--no-stream", action="store_true")
+        p.add_argument("--mock", action="store_true", help="use canned replies; no API keys needed")
+        if command == "debate":
+            p.add_argument("--rounds", type=int, default=None)
+            p.add_argument("--chat-limit", type=int, default=None, help="max turns per model")
+            p.add_argument("--follow-up", action="append", help="a follow-up message after the debate (repeatable)")
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -165,8 +206,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_check(args)
         if args.command == "list":
             return _cmd_list(args)
-        if args.command == "openings":
-            return asyncio.run(_openings(args))
+        if args.command in ("openings", "debate"):
+            return asyncio.run(_debate(args))
         return asyncio.run(_ping(args))
     except DebateSetupError as exc:
         print(f"Error: {exc}", file=sys.stderr)

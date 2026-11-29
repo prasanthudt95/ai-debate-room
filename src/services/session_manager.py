@@ -51,8 +51,48 @@ class SessionStatus(str, Enum):
     CREATED = "created"
     RUNNING = "running"
     OPENINGS_DONE = "openings_done"
+    ROUNDS_DONE = "rounds_done"
+    COMPLETED = "completed"  # final positions given; follow-ups still possible
     STOPPED = "stopped"
     CLOSED = "closed"
+
+
+@dataclass(frozen=True)
+class DebatePlan:
+    """How many rounds will actually run, given the chat limit."""
+
+    requested_rounds: int
+    rounds: int
+    turns_per_model: int | None  # None: no chat limit
+    note: str | None = None  # shown to the user when the plan differs from the request
+
+
+def plan_debate(requested_rounds: int, limit: int | None, counted: set[TurnKind]) -> DebatePlan:
+    """Fit the debate into the chat limit.
+
+    Every model gives one opening and one final position, and one rebuttal per
+    round. When the chat limit is on, the opening and final position are reserved
+    first (if they count) and the remaining turns go to rounds. Example: a limit
+    of 5 with all turn kinds counted gives 1 opening + 3 rounds + 1 final position.
+    Any turns left over stay available for follow-up questions.
+    """
+    if limit is None or TurnKind.REBUTTAL not in counted:
+        return DebatePlan(requested_rounds, requested_rounds, limit)
+    reserved = (TurnKind.OPENING in counted) + (TurnKind.FINAL_POSITION in counted)
+    rounds = max(0, min(requested_rounds, limit - reserved))
+    note = None
+    if rounds < requested_rounds:
+        note = (
+            f"Chat limit is {limit} turns per model, so the debate runs {rounds} round(s) "
+            f"instead of {requested_rounds}, keeping turns for the opening and final position."
+        )
+    left = limit - reserved - rounds
+    if left > 0 and TurnKind.FOLLOW_UP in counted:
+        extra = f"Each model has {left} turn(s) left for follow-up questions."
+        note = f"{note} {extra}" if note else extra
+    elif TurnKind.FOLLOW_UP in counted and rounds == requested_rounds:
+        note = f"Chat limit is {limit} turns per model; no turns will be left for follow-up questions."
+    return DebatePlan(requested_rounds, rounds, limit, note)
 
 
 @dataclass
@@ -63,6 +103,7 @@ class FailedTurn:
     history: list[DebateMessage]
     instruction: str
     round: int | None = None
+    keep_ids: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -74,7 +115,8 @@ class DebateSession:
     turn_counter: TurnCounter
     max_total_tokens: int
     stream: bool
-    rounds: int
+    rounds: int  # rounds requested by the user
+    plan: DebatePlan
     domain_id: str
     template_id: str
     transcript: list[DebateMessage] = field(default_factory=list)

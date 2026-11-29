@@ -47,37 +47,44 @@ class ConversationManager:
         context: DebateContext,
         history: list[DebateMessage],
         instruction: str,
+        keep_ids: set[str] | frozenset[str] = frozenset(),
     ) -> list[ChatMessage]:
-        """Return the chat messages to send to ``viewer`` for its next turn."""
+        """Return the chat messages to send to ``viewer`` for its next turn.
+
+        Messages whose id is in ``keep_ids`` are never trimmed (for example a model's
+        own opening, which it needs when explaining how its position changed).
+        """
         system = ChatMessage(role=Role.SYSTEM, content=self.prompts.system_prompt(viewer, roster, context))
         final = ChatMessage(role=Role.USER, content=instruction)
 
         visible = [m for m in history if m.speaker is SpeakerType.USER or m.is_model_text]
-        body = [self._as_chat(m, viewer, roster) for m in visible]
+        chats = [self._as_chat(m, viewer, roster) for m in visible]
 
         # The first user message is the debate topic; always keep it.
-        pinned: list[ChatMessage] = []
-        if visible and visible[0].speaker is SpeakerType.USER:
-            pinned, body = body[:1], body[1:]
+        pinned_index = {0} if visible and visible[0].speaker is SpeakerType.USER else set()
+        pinned_index |= {i for i, m in enumerate(visible) if m.id in keep_ids}
 
         budget = viewer.settings.max_input_tokens
-        fixed = _cost(system) + _cost(final) + sum(_cost(m) for m in pinned)
+        fixed = _cost(system) + _cost(final) + sum(_cost(chats[i]) for i in pinned_index)
         remaining = budget - fixed
 
-        # Keep the newest messages that fit.
-        kept: list[ChatMessage] = []
-        for message in reversed(body):
-            cost = _cost(message)
+        # Fill the rest of the budget with the newest messages that fit.
+        selected = set(pinned_index)
+        for i in range(len(chats) - 1, -1, -1):
+            if i in selected:
+                continue
+            cost = _cost(chats[i])
             if cost > remaining:
                 break
-            kept.append(message)
+            selected.add(i)
             remaining -= cost
-        kept.reverse()
 
-        dropped = len(body) - len(kept)
-        notice: list[ChatMessage] = []
+        dropped = len(chats) - len(selected)
+        body = [chats[i] for i in sorted(selected)]
         if dropped:
-            notice = [ChatMessage(role=Role.USER, content=self.prompts.trimmed_notice(dropped, viewer))]
+            notice = ChatMessage(role=Role.USER, content=self.prompts.trimmed_notice(dropped, viewer))
+            insert_at = 1 if 0 in pinned_index else 0
+            body.insert(insert_at, notice)
             logger.info(
                 "participant=%s dropped %d older message(s) to fit max_input_tokens=%d",
                 viewer.display_name,
@@ -86,9 +93,10 @@ class ConversationManager:
             )
         if fixed > budget:
             logger.warning(
-                "participant=%s: system prompt, topic and instruction alone (~%d tokens) exceed max_input_tokens=%d",
+                "participant=%s: system prompt, pinned messages and instruction alone (~%d tokens) exceed "
+                "max_input_tokens=%d",
                 viewer.display_name,
                 fixed,
                 budget,
             )
-        return [system, *pinned, *notice, *kept, final]
+        return [system, *body, final]

@@ -2,7 +2,7 @@
 
 A configurable multi-LLM debate platform: three models discuss a problem in one shared group chat, challenge each other, score each other and produce a final consensus.
 
-> **Status: Phase 2 of 7.** Configuration, three provider adapters (OpenAI-compatible, Gemini, Ollama), the shared transcript, debate sessions and concurrent opening arguments are built and tested. Debate rounds, evaluation and the chat UI come in later phases. Full documentation arrives in Phase 7.
+> **Status: Phase 3 of 7.** Configuration, three provider adapters (OpenAI-compatible, Gemini, Ollama) and the full debate flow (openings, rounds, final positions, follow-ups, chat limit) are built and tested with mock providers. Peer evaluation, consensus and the chat UI come in later phases. Full documentation arrives in Phase 7.
 
 ## What is built so far
 
@@ -11,7 +11,7 @@ A configurable multi-LLM debate platform: three models discuss a problem in one 
 | JSON configuration (models, domains, personalities, debate settings) | `config/` | Done |
 | Pydantic validation with readable errors | `src/models/configuration.py`, `src/config/config_loader.py` | Done, tested |
 | Per-model input limit, output limit and temperature, with clamping | `models.json` → `limits`, `temperature`; `resolve_generation_settings()` | Done, tested |
-| Chat limit (max turns per model) | `debate_settings.json` → `turn_limit`; `TurnCounter` | Enforced per turn, tested; round planning around the limit in Phase 3 |
+| Chat limit (max turns per model) | `debate_settings.json` → `turn_limit`; `TurnCounter`, `plan_debate()` | Done, tested: rounds are fitted to the limit, extra turns go to follow-ups |
 | Provider interface with timeouts and retries | `src/providers/base.py` | Done, tested |
 | OpenAI-compatible provider (OpenAI, OpenRouter, Groq, LM Studio…) | `src/providers/openai_provider.py` | Done, tested with a fake HTTP layer; live call not yet run with a real key |
 | Mock provider for tests | `src/providers/mock_provider.py` | Done |
@@ -22,6 +22,10 @@ A configurable multi-LLM debate platform: three models discuss a problem in one 
 | Debate sessions (several kept at once) | `src/services/session_manager.py` | Done, tested |
 | Debate setup + concurrent, independent opening arguments | `src/orchestration/debate_engine.py` | Done, tested with mock providers |
 | Failed participant shown as an error, others continue, retry | `debate_engine.py` | Done, tested |
+| Sequential debate rounds in a fixed speaking order | `debate_engine.run_rounds()` | Done, tested |
+| Final positions (independent, each model's opening kept in view) | `debate_engine.run_final_positions()` | Done, tested |
+| Follow-up messages to the whole group | `debate_engine.send_message()` | Done, tested |
+| Stop: cancels running requests, nothing fabricated | all phases | Done, tested |
 
 ## Setup
 
@@ -43,6 +47,7 @@ python -m src.main ping gpt-4o-mini       # one real streamed call; prints token
 python -m src.main ping gpt-4o-mini --no-stream
 python -m src.main openings --mock --models gpt-4o-mini gpt-4o gemini-2.5-flash --topic "Your question"
 python -m src.main openings --models gpt-4o-mini gpt-4o gemini-2.5-flash --topic "Your question" --domain telecom_networking
+python -m src.main debate --mock --models gpt-4o-mini gpt-4o gemini-2.5-flash --topic "Your question" --rounds 3 --chat-limit 7 --follow-up "Make it cheaper"
 python -m pytest                          # run the test suite (no API key or network needed)
 ```
 
@@ -64,14 +69,18 @@ Setting precedence for each participant: the user's choice for that participant,
 
 ### Chat limit
 
-With `turn_limit.enabled: true` and `max_turns_per_model: 5`, each model speaks at most 5 times per debate. Openings, rebuttals, final positions and follow-up replies count; peer evaluation and the consensus report do not.
+With `turn_limit.enabled: true` and `max_turns_per_model: 5`, each model speaks at most 5 times per debate. Openings, rebuttals, final positions and follow-up replies count; peer evaluation and the consensus report do not. The engine reserves each model's opening and final position first, so with a limit of 5 a debate runs at most 3 rounds (1 + 3 + 1). If you ask for fewer rounds, the spare turns can be used for follow-up questions; once a model has used all its turns, its slot shows that it has reached the limit.
 
-## How a debate starts (Phase 2)
+## How a debate runs
 
 1. `DebateEngine.start_debate()` validates the domain, template, models, personalities, rounds and chat limit, resolves each participant's settings, builds one provider per participant (reporting missing API keys here) and creates a session holding the shared transcript.
 2. `run_openings()` sends all three opening requests at once. Each model gets the same snapshot of the transcript (just the topic), so none can see another's opening. Replies are added to the transcript as they finish and reported as events (`turn_started`, `token`, `turn_completed`, `turn_failed`, `turn_skipped`).
 3. If one model fails, its slot shows a clear error and the other two continue. `retry_turn()` re-runs it with the same context.
-4. Each model sees the shared transcript from its own point of view: its own replies as `assistant`, everyone else's as labelled `user` turns. Error notices are never shown to models. The oldest messages are dropped first when a model's `max_input_tokens` would be exceeded; the topic is always kept.
+4. `run_rounds()` runs the planned rounds. In each round the models speak in order (Alpha, Beta, Gamma), and each sees the transcript as it stands when its turn starts, so it can respond to what was just said. If no one manages to reply in a round, the rounds end early instead of looping.
+5. `run_final_positions()` asks all three for their final position at once, on the same transcript, so none anchors the others. Each model's own opening is always kept in its context so it can explain what changed.
+6. `send_message()` adds a user follow-up; the models answer it in speaking order with the full debate as context. Starting a new debate keeps earlier sessions.
+7. `run_debate()` runs steps 2, 4 and 5 in sequence. Stopping iteration at any point cancels the requests in flight and marks the session stopped.
+8. Each model sees the shared transcript from its own point of view: its own replies as `assistant`, everyone else's as labelled `user` turns. Error notices are never shown to models. The oldest messages are dropped first when a model's `max_input_tokens` would be exceeded; the topic is always kept.
 
 ## Project layout
 

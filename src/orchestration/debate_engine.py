@@ -1,18 +1,25 @@
-"""The debate engine. Phase 2 covers initialisation and opening arguments.
+"""The debate engine: setup, opening arguments, debate rounds, final positions and follow-ups.
 
 The engine is UI-agnostic: it yields :class:`DebateEvent` objects that a Streamlit
 page, a FastAPI endpoint or a CLI can render as they arrive.
 
-Opening arguments run concurrently, and every model is given the same snapshot of
-the transcript (the topic only), so no model can see another's opening before
-writing its own. Each reply is added to the shared transcript as soon as it
-completes.
+- Opening arguments run concurrently on the same snapshot (the topic only), so no
+  model sees another's opening before writing its own.
+- Debate rounds are sequential in a fixed speaking order; each model sees the
+  transcript as it stands when its turn starts.
+- Final positions run concurrently on the transcript as it stands after the last
+  round, so no model's final position anchors another's. Each model's own opening
+  is always kept in its context so it can say what changed.
+- Follow-up messages from the user go to all three models in speaking order.
+
+Every phase is bounded (rounds, chat limit, token budget), so a debate cannot loop.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import aclosing
 from collections.abc import AsyncIterator, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -33,7 +40,14 @@ from src.orchestration.conversation_manager import ConversationManager
 from src.prompts.prompt_manager import DebateContext, PromptManager
 from src.providers.base import BaseProvider, ProviderError
 from src.providers.provider_factory import build_provider
-from src.services.session_manager import DebateSession, FailedTurn, SessionManager, SessionStatus, TurnCounter
+from src.services.session_manager import (
+    DebateSession,
+    FailedTurn,
+    SessionManager,
+    SessionStatus,
+    TurnCounter,
+    plan_debate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -131,15 +145,17 @@ class DebateEngine:
         # Build providers last: this is where missing API keys are reported.
         providers = {p.index: self._build_provider(self.config, p.model.id) for p in participants}
 
+        counter = TurnCounter(len(participants), limit if limit_on else None, set(limit_cfg.counts))
         session = DebateSession(
             id=self.sessions.new_id(),
             context=context,
             participants=participants,
             providers=providers,
-            turn_counter=TurnCounter(len(participants), limit if limit_on else None, set(limit_cfg.counts)),
+            turn_counter=counter,
             max_total_tokens=settings.reliability.max_total_tokens_per_debate,
             stream=setup.stream if setup.stream is not None else settings.streaming.enabled,
             rounds=rounds,
+            plan=plan_debate(rounds, counter.limit, counter.counted),
             domain_id=setup.domain_id,
             template_id=template_id,
         )
@@ -197,44 +213,154 @@ class DebateEngine:
         )
 
     # =================================================================== #
-    # Opening arguments
+    # Whole debate
+    # =================================================================== #
+    async def run_debate(self, session: DebateSession) -> AsyncIterator[DebateEvent]:
+        """Openings, then the planned rounds, then final positions."""
+        async with aclosing(self.run_openings(session)) as events:
+            async for event in events:
+                yield event
+        if session.status is not SessionStatus.OPENINGS_DONE:
+            return
+        async with aclosing(self.run_rounds(session)) as events:
+            async for event in events:
+                yield event
+        if session.status is not SessionStatus.ROUNDS_DONE:
+            return
+        async with aclosing(self.run_final_positions(session)) as events:
+            async for event in events:
+                yield event
+
+    # =================================================================== #
+    # Phases
     # =================================================================== #
     async def run_openings(self, session: DebateSession) -> AsyncIterator[DebateEvent]:
         """Run all opening arguments concurrently and yield events as they happen.
 
         If the caller stops iterating (for example a Stop button), unfinished
-        requests are cancelled.
+        requests are cancelled and the session is marked stopped.
         """
-        session.status = SessionStatus.RUNNING
-        snapshot = list(session.transcript)  # topic only: openings are independent
-        yield DebateEvent(type=EventType.PHASE_STARTED, session_id=session.id, phase=TurnKind.OPENING)
-
-        jobs = []
-        for participant in session.participants:
-            instruction = self.prompts.phase_instruction(
-                TurnKind.OPENING, participant, session.participants, session.context
-            )
-            jobs.append(self._run_turn(session, participant, TurnKind.OPENING, snapshot, instruction))
-
-        stopped = True
-        try:
-            async for event in _merge(jobs):
+        self._require_status(session, SessionStatus.CREATED)
+        async with aclosing(self._concurrent_phase(session, TurnKind.OPENING, SessionStatus.OPENINGS_DONE)) as events:
+            async for event in events:
                 yield event
-            stopped = False
+
+    async def run_rounds(self, session: DebateSession) -> AsyncIterator[DebateEvent]:
+        """Run the planned debate rounds, one participant at a time in speaking order."""
+        self._require_status(session, SessionStatus.OPENINGS_DONE)
+        total = session.plan.rounds
+        session.status = SessionStatus.RUNNING
+        finished = False
+        try:
+            yield DebateEvent(
+                type=EventType.PHASE_STARTED, session_id=session.id, phase=TurnKind.REBUTTAL, detail=session.plan.note
+            )
+            for round_number in range(1, total + 1):
+                spoke = False
+                for participant in session.participants:
+                    instruction = self.prompts.phase_instruction(
+                        TurnKind.REBUTTAL,
+                        participant,
+                        session.participants,
+                        session.context,
+                        round=round_number,
+                        total_rounds=total,
+                    )
+                    turn = self._run_turn(
+                        session, participant, TurnKind.REBUTTAL, list(session.transcript), instruction, round_number
+                    )
+                    async with aclosing(turn) as events:
+                        async for event in events:
+                            spoke = spoke or event.type is EventType.TURN_COMPLETED
+                            yield event
+                if not spoke:
+                    logger.warning("session=%s round %d produced no replies; ending rounds early", session.id, round_number)
+                    break
+            finished = True
         finally:
-            session.status = SessionStatus.STOPPED if stopped else SessionStatus.OPENINGS_DONE
-        yield DebateEvent(type=EventType.PHASE_COMPLETED, session_id=session.id, phase=TurnKind.OPENING)
+            session.status = SessionStatus.ROUNDS_DONE if finished else SessionStatus.STOPPED
+        yield DebateEvent(type=EventType.PHASE_COMPLETED, session_id=session.id, phase=TurnKind.REBUTTAL)
+
+    async def run_final_positions(self, session: DebateSession) -> AsyncIterator[DebateEvent]:
+        """Ask every model for its final position, concurrently, on the same transcript."""
+        self._require_status(session, SessionStatus.ROUNDS_DONE)
+        async with aclosing(self._concurrent_phase(session, TurnKind.FINAL_POSITION, SessionStatus.COMPLETED)) as events:
+            async for event in events:
+                yield event
+
+    async def send_message(self, session: DebateSession, text: str) -> AsyncIterator[DebateEvent]:
+        """Add a user message (follow-up, extra context, a challenge) and let each model reply in turn."""
+        text = text.strip()
+        if not text:
+            raise DebateSetupError("Please enter a message.")
+        if session.status in (SessionStatus.RUNNING, SessionStatus.CLOSED):
+            raise DebateSetupError(f"cannot send a message while the debate is {session.status.value}")
+        previous = session.status
+        session.add(DebateMessage(speaker=SpeakerType.USER, display_name=self.prompts.user_label, content=text))
+        session.status = SessionStatus.RUNNING
+        finished = False
+        try:
+            yield DebateEvent(type=EventType.PHASE_STARTED, session_id=session.id, phase=TurnKind.FOLLOW_UP)
+            for participant in session.participants:
+                instruction = self.prompts.phase_instruction(
+                    TurnKind.FOLLOW_UP, participant, session.participants, session.context
+                )
+                turn = self._run_turn(session, participant, TurnKind.FOLLOW_UP, list(session.transcript), instruction)
+                async with aclosing(turn) as events:
+                    async for event in events:
+                        yield event
+            finished = True
+        finally:
+            session.status = previous if finished else SessionStatus.STOPPED
+        yield DebateEvent(type=EventType.PHASE_COMPLETED, session_id=session.id, phase=TurnKind.FOLLOW_UP)
 
     async def retry_turn(self, session: DebateSession, participant_index: int) -> AsyncIterator[DebateEvent]:
         """Retry a participant's last failed turn with exactly the context it had before."""
+        if session.status is SessionStatus.RUNNING:
+            raise DebateSetupError("wait for the current step to finish before retrying")
         failed = session.failed_turns.pop(participant_index, None)
         if failed is None:
             raise DebateSetupError(f"participant {participant_index} has no failed turn to retry")
         participant = session.participants[participant_index]
-        async for event in self._run_turn(
-            session, participant, failed.kind, failed.history, failed.instruction, failed.round
-        ):
-            yield event
+        turn = self._run_turn(
+            session, participant, failed.kind, failed.history, failed.instruction, failed.round, failed.keep_ids
+        )
+        async with aclosing(turn) as events:
+            async for event in events:
+                yield event
+
+    # =================================================================== #
+    # Helpers
+    # =================================================================== #
+    @staticmethod
+    def _require_status(session: DebateSession, expected: SessionStatus) -> None:
+        if session.status is not expected:
+            raise DebateSetupError(
+                f"this step needs the debate to be '{expected.value}', but it is '{session.status.value}'"
+            )
+
+    async def _concurrent_phase(
+        self, session: DebateSession, kind: TurnKind, done_status: SessionStatus
+    ) -> AsyncIterator[DebateEvent]:
+        session.status = SessionStatus.RUNNING
+        snapshot = list(session.transcript)  # everyone answers the same transcript
+        yield DebateEvent(type=EventType.PHASE_STARTED, session_id=session.id, phase=kind)
+
+        jobs = []
+        for participant in session.participants:
+            instruction = self.prompts.phase_instruction(kind, participant, session.participants, session.context)
+            keep = frozenset(m.id for m in session.messages_by(participant.index) if m.kind is TurnKind.OPENING)
+            jobs.append(self._run_turn(session, participant, kind, snapshot, instruction, keep_ids=keep))
+
+        finished = False
+        try:
+            async with aclosing(_merge(jobs)) as events:
+                async for event in events:
+                    yield event
+            finished = True
+        finally:
+            session.status = done_status if finished else SessionStatus.STOPPED
+        yield DebateEvent(type=EventType.PHASE_COMPLETED, session_id=session.id, phase=kind)
 
     # =================================================================== #
     # One turn
@@ -247,6 +373,7 @@ class DebateEngine:
         history: list[DebateMessage],
         instruction: str,
         round_number: int | None = None,
+        keep_ids: frozenset[str] = frozenset(),
     ) -> AsyncIterator[DebateEvent]:
         index = participant.index
 
@@ -267,7 +394,7 @@ class DebateEngine:
         yield event(EventType.TURN_STARTED)
         request = LLMRequest(
             messages=self.conversation.build_messages(
-                participant, session.participants, session.context, history, instruction
+                participant, session.participants, session.context, history, instruction, keep_ids
             ),
             max_output_tokens=participant.settings.max_output_tokens,
             temperature=participant.settings.temperature,
@@ -286,7 +413,7 @@ class DebateEngine:
             if response is None:
                 raise ProviderError("the stream ended without a final response", model_id=participant.model.id)
         except ProviderError as exc:
-            session.failed_turns[index] = FailedTurn(kind, history, instruction, round_number)
+            session.failed_turns[index] = FailedTurn(kind, history, instruction, round_number, keep_ids)
             message = self._notice(
                 participant, kind, round_number, MessageStatus.ERROR, exc.user_message, error_type=type(exc).__name__
             )

@@ -416,8 +416,9 @@ class PromptsFile(StrictModel):
     @model_validator(mode="after")
     def _checks(self) -> PromptsFile:
         _check_placeholders(self.system, PARTICIPANT_PLACEHOLDERS, "system")
-        if TurnKind.OPENING not in self.phases:
-            raise ValueError("phases.opening is required")
+        missing = [k.value for k in TurnKind if k not in self.phases]
+        if missing:
+            raise ValueError(f"phases is missing template(s) for: {', '.join(missing)}")
         for kind, text in self.phases.items():
             if not text.strip():
                 raise ValueError(f"phases.{kind.value} must not be empty")

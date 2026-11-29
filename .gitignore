@@ -14,6 +14,9 @@ venv/
 *.egg-info/
 dist/
 build/
+rough.ipynb
+.ipynb_checkpoints/
+
 
 # Editors / OS
 .vscode/

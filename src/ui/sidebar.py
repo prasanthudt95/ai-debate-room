@@ -13,7 +13,12 @@ from typing import Any
 import streamlit as st
 
 from src.config.config_loader import AppConfig, missing_api_keys
-from src.models.configuration import KEYLESS_PROVIDER_TYPES, CustomDomainInput, ModelConfig, ParticipantOverrides
+from src.models.configuration import (
+    KEYLESS_PROVIDER_TYPES,
+    CustomDomainInput,
+    ModelConfig,
+    ParticipantOverrides,
+)
 
 
 @dataclass
@@ -160,6 +165,16 @@ def render_sidebar(config: AppConfig) -> SidebarChoices:
                 st.caption(f"With {limit} turns, the debate runs {planned} round(s) plus opening and final position.")
             else:
                 st.caption(f"{limit - 2 - rounds} turn(s) per model left for follow-ups.")
+        default_cost = settings.reliability.max_estimated_cost_usd_per_debate
+        cost_on = st.toggle(
+            "Cost limit", value=default_cost is not None, key="cost_on",
+            help="Stop starting new model calls once the estimated cost (from models.json prices) reaches this amount.",
+        )
+        max_cost = None
+        if cost_on:
+            max_cost = float(st.number_input("Max estimated cost (USD)", 0.01, 1000.0, default_cost or 0.50, 0.05,
+                                             format="%.2f", key="max_cost"))
+        st.caption(f"Token budget per debate: {settings.reliability.max_total_tokens_per_debate:,}")
         streaming = st.toggle("Stream replies", value=settings.streaming.enabled, key="streaming")
         peer = st.toggle("Peer evaluation", value=settings.phases.peer_evaluation, key="peer")
         consensus = st.toggle("Final consensus", value=settings.phases.final_consensus, key="consensus")
@@ -204,6 +219,7 @@ def render_sidebar(config: AppConfig) -> SidebarChoices:
         "peer_evaluation": peer,
         "final_consensus": consensus,
         "synthesis_participant": synthesis,
+        "max_cost_usd": max_cost,
     }
     names = [p.name for pid in personality_ids for p in personalities if p.id == pid]
     return SidebarChoices(setup=setup, models=chosen, personality_names=names, demo=demo, problems=problems)

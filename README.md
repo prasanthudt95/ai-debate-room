@@ -2,9 +2,11 @@
 
 A configurable multi-LLM debate platform: three models discuss a problem in one shared group chat, challenge each other, score each other and produce a final consensus.
 
-> **Status: Phase 5 of 7.** Configuration, three provider adapters (OpenAI-compatible, Gemini, Ollama), the full debate flow, peer evaluation, the consensus report, a dark group-chat UI in Streamlit and a FastAPI server are built and tested with mock providers. Cost tracking and the metrics dashboard come in Phase 6; full documentation in Phase 7.
+> **Status: Phase 6 of 7.** Configuration, three provider adapters (OpenAI-compatible, Gemini, Ollama), the full debate flow, peer evaluation, the consensus report, a dark group-chat UI in Streamlit, a FastAPI server, cost estimates, budgets, logging and a metrics dashboard are built and tested with mock providers. Full documentation comes in Phase 7.
 
 ![Debate room in demo mode](screenshots/demo_debate.png)
+
+![Metrics dashboard in demo mode](screenshots/demo_metrics.png)
 
 *Screenshots are from demo mode: the replies are canned placeholder text, not real model output.*
 
@@ -37,6 +39,11 @@ A configurable multi-LLM debate platform: three models discuss a problem in one 
 | Streamlit group-chat UI: sidebar settings, live typing and streaming, phase dividers, Stop, Retry, New debate, Clear, follow-ups, results tabs | `src/ui/` | Done; smoke-tested with `AppTest` and driven end to end in headless Chromium |
 | Demo mode (no API keys, no network, clearly labelled replies) | `src/providers/demo_responder.py` | Done |
 | FastAPI server with streamed events (Server-Sent Events) | `src/api/server.py` | Done, tested with `TestClient`; run live in demo mode |
+| Every model call recorded (tokens, estimated cost, latency, time to first token, retries, errors) | `src/services/metrics.py` | Done, tested |
+| Token budget and optional estimated-cost limit per debate | `debate_settings.json` → `reliability`; `DebateSession.budget_problem()` | Done, tested |
+| Error handling: typed provider errors, retry count shown, unexpected errors contained to one model, cut-off replies flagged | `debate_engine.py`, evaluator, consensus | Done, tested |
+| Logging: console + rotating file, text or JSON, API keys masked | `src/logging_config.py` | Done, tested |
+| Metrics dashboard (UI), `/metrics` endpoints (API), summary table (CLI) | `src/ui/results_dashboard.py`, `src/api/server.py`, `src/main.py` | Done, tested |
 
 ## Setup
 
@@ -79,7 +86,9 @@ Interactive docs at http://localhost:8000/docs.
 | POST | `/debates/{id}/evaluation` | Run peer evaluation (if it was off); streams events |
 | POST | `/debates/{id}/evaluation/retry/{participant}` | Retry a failed evaluation; streams events |
 | POST | `/debates/{id}/consensus` | Run or re-run the consensus report; streams events |
-| GET | `/debates`, `/debates/{id}` | List debates; full transcript, scores, consensus and token totals |
+| GET | `/debates`, `/debates/{id}` | List debates; full transcript, scores, consensus, tokens and estimated cost |
+| GET | `/debates/{id}/metrics` | Per-model and per-phase calls, failures, retries, tokens, estimated cost, latency |
+| GET | `/metrics` | Totals across all debates on this server, by model |
 | DELETE | `/debates/{id}` | Close and remove a debate |
 
 Streaming endpoints answer with `text/event-stream`: one `event: <type>` / `data: <json>` block per engine event (`phase_started`, `turn_started`, `token`, `turn_completed`, `turn_failed`, ...), ending with `event: done`. Closing the connection stops the step, like the Stop button. A step that cannot run (for example, running a debate twice) returns `409`.
@@ -105,6 +114,27 @@ python -m src.main debate --mock --models gpt-4o-mini gpt-4o gemini-2.5-flash --
 python -m pytest                          # run the test suite (no API key or network needed)
 ```
 
+## Costs, budgets and metrics
+
+Every model call (debate turns, peer evaluations, the consensus report, failed calls too) is recorded with its tokens, latency, time to first token, attempts and error type. The **Metrics** tab under the chat, `GET /debates/{id}/metrics` and the end of `python -m src.main debate` all show the same numbers.
+
+- **Estimated cost** = input tokens × `input_per_1m_usd` + output tokens × `output_per_1m_usd`, from `pricing` in `models.json`. It is an estimate, not your provider's bill: prices change, and when a provider does not report token usage the tokens are counted locally (marked "estimated"). A model with no `pricing` shows `n/a`, and the debate total is then a lower bound.
+- **Budgets**: `reliability.max_total_tokens_per_debate` (default 200,000) and the optional `reliability.max_estimated_cost_usd_per_debate` (default off; also set per debate in the sidebar or with `"max_cost_usd"` / `--max-cost`). Both are checked before each call starts. Once a limit is reached, remaining turns, evaluations and the consensus report are shown as skipped with the reason. Calls that were already running finish, so the total can end slightly above the limit.
+- **Retries**: rate limits, timeouts, outages and empty replies are retried with exponential backoff (`max_retries`, `retry_backoff_seconds`); a failure message says how many attempts were made. Bad API keys, unknown models and over-long requests are not retried.
+- **Cut-off replies**: a reply that stopped at its output-token limit is marked in the chat and counted in the metrics.
+
+## Logging
+
+Logs go to the console; set these in `.env` to change that:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DEBATE_ROOM_LOG_LEVEL` | `INFO` (CLI: `WARNING`) | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `DEBATE_ROOM_LOG_FILE` | not set | Also write to this file, rotated at 2 MB, 3 kept (e.g. `logs/debate-room.log`) |
+| `DEBATE_ROOM_LOG_FORMAT` | `text` | `json` for one JSON object per line |
+
+Each model call logs its session, participant, phase, tokens, estimated cost, latency and attempts. Debate text is not logged. Before anything is written, values of environment variables named like `*_API_KEY`, `*TOKEN`, `*SECRET` and common key shapes (`sk-…`, `AIza…`, `Bearer …`, `?key=…`) are replaced with `***`, including inside error tracebacks.
+
 ## Configuration
 
 Everything the app offers comes from `config/`. Adding a model, domain or personality is a JSON edit, not a code change. API keys are never stored in these files; each model names an environment variable in `api_key_env`.
@@ -116,7 +146,7 @@ Everything the app offers comes from `config/`. Adding a model, domain or person
   - `output_token_param`: `max_tokens` or `max_completion_tokens`, for models that need the newer parameter name.
 - **`domains.json`**: domains with instructions, evaluation criteria and prompt templates. The `custom` domain lets users enter their own domain at debate time.
 - **`personalities.json`**: debate personalities and the default assignment for the three participants.
-- **`debate_settings.json`**: rounds, the chat limit (`turn_limit`), debate-wide overrides, phases, timeouts and retries.
+- **`debate_settings.json`**: rounds, the chat limit (`turn_limit`), debate-wide overrides, phases, timeouts, retries, and the token and cost budgets (`reliability`).
 - **`prompts.json`**: the system prompt, per-phase instructions and transcript labels, with `{placeholders}` checked at startup.
 
 Setting precedence for each participant: the user's choice for that participant, then `generation_overrides`, then the model's defaults. Values outside a model's allowed range are clamped and the clamp is logged.
@@ -147,7 +177,8 @@ src/models/      Pydantic config models and runtime schemas
 src/providers/   provider interface, adapters, factory, mock
 src/prompts/     prompt rendering from config/prompts.json
 src/orchestration/  debate engine and conversation manager
-src/services/    debate sessions and turn counter
+src/services/    debate sessions, turn counter, call records and metrics
+src/logging_config.py  logging setup with secret masking
 src/ui/          Streamlit app: app.py (page), sidebar, chat timeline, results, theme, background runtime
 src/api/         FastAPI server
 tests/           pytest suite (mock providers only)

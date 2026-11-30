@@ -10,6 +10,7 @@ import streamlit as st
 
 from src.models.configuration import ReportPhase, TurnKind
 from src.models.schemas import DebateMessage, MessageStatus, SpeakerType
+from src.services.metrics import estimate_cost, format_cost
 from src.services.session_manager import DebateSession, SessionStatus
 from src.ui.runtime import DebateJob
 from src.ui.theme import avatar_for
@@ -65,7 +66,23 @@ def status_text(session: DebateSession | None, job: DebateJob | None) -> tuple[s
     return session.status.value.replace("_", " ").capitalize(), ""
 
 
-def render_header(room: str, domain_name: str, people: list[tuple[str, str, str, str, str]], status: tuple[str, str]) -> None:
+def usage_text(session: DebateSession | None) -> str:
+    """Running totals for the header: tokens and estimated cost against the debate's limits."""
+    if session is None or not session.calls:
+        return ""
+    text = f"{session.total_tokens:,} / {session.max_total_tokens:,} tokens · ~{format_cost(session.total_cost_usd)}"
+    if session.max_cost_usd:
+        text += f" of ${session.max_cost_usd:.2f} limit"
+    return text + " (est.)"
+
+
+def render_header(
+    room: str,
+    domain_name: str,
+    people: list[tuple[str, str, str, str, str]],
+    status: tuple[str, str],
+    usage: str = "",
+) -> None:
     """``people`` items: (name, personality, model label, emoji, colour)."""
     chips = "".join(
         f"<span class='chip'><span class='dot' style='background:{esc(color)}33;border:1px solid {esc(color)}'>"
@@ -76,7 +93,9 @@ def render_header(room: str, domain_name: str, people: list[tuple[str, str, str,
     st.markdown(
         f"<div class='room-header'><div class='room-title'>💬 {esc(room)}"
         f"<span class='status {css}'>{esc(text)}</span></div>"
-        f"<div class='room-sub'>Domain: {esc(domain_name)}</div>"
+        f"<div class='room-sub'>Domain: {esc(domain_name)}"
+        + (f"<span class='room-usage'>{esc(usage)}</span>" if usage else "")
+        + "</div>"
         f"<div class='room-people'>{chips}</div></div>",
         unsafe_allow_html=True,
     )
@@ -155,12 +174,20 @@ def render_message(
             st.markdown(f"⏭️ {message.content}")
         else:
             st.markdown(message.content)
+            if message.truncated:
+                st.markdown(
+                    "<div class='note-warn'>✂️ This reply stopped at the output-token limit, so it may be cut off. "
+                    "Raise <b>Max output tokens</b> for this model in the sidebar.</div>",
+                    unsafe_allow_html=True,
+                )
             if message.usage is not None:
-                label = "est." if message.usage.estimated else ""
+                label = " est." if message.usage.estimated else ""
                 latency = f" · {message.latency_ms / 1000:.1f}s" if message.latency_ms else ""
+                cost = estimate_cost(participant.model.pricing, message.usage)
+                cost_text = f" · ~{format_cost(cost)}" if cost is not None else ""
                 st.markdown(
                     f"<div class='bubble-foot'>{message.usage.input_tokens:,} in · "
-                    f"{message.usage.output_tokens:,} out tokens {label}{latency}</div>",
+                    f"{message.usage.output_tokens:,} out tokens{label}{cost_text}{latency}</div>",
                     unsafe_allow_html=True,
                 )
     return pressed

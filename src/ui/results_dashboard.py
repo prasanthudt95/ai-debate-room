@@ -1,60 +1,84 @@
-"""Results shown under the chat: peer-evaluation ranking, scores by dimension, feedback and usage."""
+"""Results shown under the chat: peer-evaluation ranking, scores by dimension, feedback and metrics."""
 
 from __future__ import annotations
 
-from collections import defaultdict
-
 import streamlit as st
 
-from src.models.schemas import MessageStatus
+from src.services.metrics import DebateMetrics, compute_metrics, format_cost
 from src.services.session_manager import DebateSession
 
 
-def usage_rows(session: DebateSession) -> list[dict]:
-    """Per-model turns, tokens and latency from the transcript (reports included)."""
-    stats: dict[int, dict] = defaultdict(lambda: {"turns": 0, "failed": 0, "in": 0, "out": 0, "latency": [], "est": False})
-    for m in session.transcript:
-        if m.participant_index is None:
-            continue
-        row = stats[m.participant_index]
-        if m.status is MessageStatus.ERROR:
-            row["failed"] += 1
-        elif m.status is MessageStatus.OK:
-            row["turns"] += 1
-            if m.usage:
-                row["in"] += m.usage.input_tokens
-                row["out"] += m.usage.output_tokens
-                row["est"] = row["est"] or m.usage.estimated
-            if m.latency_ms:
-                row["latency"].append(m.latency_ms)
-    for evaluation in session.evaluations.values():
-        if evaluation.usage:
-            row = stats[evaluation.evaluator_index]
-            row["in"] += evaluation.usage.input_tokens
-            row["out"] += evaluation.usage.output_tokens
-            row["est"] = row["est"] or evaluation.usage.estimated
-    rows = []
-    for p in session.participants:
-        r = stats[p.index]
-        rows.append(
-            {
-                "Participant": p.display_name,
-                "Model": p.model.display_name,
-                "Replies": r["turns"],
-                "Failed": r["failed"],
-                "Chat turns used": session.turn_counter.used[p.index],
-                "Input tokens": r["in"],
-                "Output tokens": r["out"],
-                "Avg latency (s)": round(sum(r["latency"]) / len(r["latency"]) / 1000, 2) if r["latency"] else None,
-                "Token counts": "estimated" if r["est"] else "provider-reported",
-            }
+def metrics_rows(metrics: DebateMetrics) -> list[dict]:
+    """One row per participant for the metrics table."""
+    return [
+        {
+            "Participant": p.display_name,
+            "Model": p.model_name,
+            "Est. cost (USD)": None if p.cost_usd is None else round(p.cost_usd, 4),
+            "Calls": p.calls,
+            "OK": p.succeeded,
+            "Failed": p.failed,
+            "Skipped": p.skipped,
+            "Retries": p.retries,
+            "Cut off": p.truncated,
+            "Input tokens": p.input_tokens,
+            "Output tokens": p.output_tokens,
+            "Avg latency (s)": p.avg_latency_s,
+            "Slowest (s)": p.max_latency_s,
+            "First token (s)": p.avg_first_token_s,
+            "Tokens": "estimated" if p.tokens_estimated else "provider-reported",
+        }
+        for p in metrics.participants
+    ]
+
+
+def render_metrics(session: DebateSession) -> None:
+    metrics = compute_metrics(session)
+    a, b, c, d = st.columns(4)
+    a.metric("Tokens used", f"{metrics.total_tokens:,}",
+             help=f"Budget: {metrics.max_total_tokens:,} tokens ({metrics.token_budget_used:.0%} used).")
+    cost_help = "Tokens × prices in models.json. Not your provider's bill."
+    if metrics.max_cost_usd:
+        cost_help += f" Limit: ${metrics.max_cost_usd:.2f} ({metrics.cost_budget_used:.0%} used)."
+    if not metrics.cost_complete:
+        cost_help += " Some models have no pricing, so this is a lower bound."
+    b.metric("Estimated cost", format_cost(metrics.cost_usd) + ("" if metrics.cost_complete else "+"), help=cost_help)
+    c.metric("Model calls", metrics.calls, help=f"{metrics.failed_calls} failed, {metrics.retries} automatic retries.")
+    d.metric("Duration", f"{metrics.duration_s:.0f}s" if metrics.duration_s is not None else "n/a",
+             help="From the first model call to the last.")
+    st.progress(metrics.token_budget_used, text=f"Token budget: {metrics.token_budget_used:.0%} used")
+    if metrics.cost_budget_used is not None:
+        st.progress(metrics.cost_budget_used, text=f"Cost limit: {metrics.cost_budget_used:.0%} used")
+
+    st.dataframe(metrics_rows(metrics), hide_index=True, use_container_width=True)
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Tokens by phase**")
+        st.bar_chart(
+            {"Phase": [ph.name for ph in metrics.phases],
+             "Tokens": [ph.input_tokens + ph.output_tokens for ph in metrics.phases]},
+            x="Phase", y="Tokens", horizontal=True, height=240, sort=False,
         )
-    return rows
+    with right:
+        st.markdown("**Average reply time by model (s)**")
+        st.bar_chart(
+            {"Participant": [p.display_name for p in metrics.participants],
+             "Seconds": [p.avg_latency_s or 0 for p in metrics.participants]},
+            x="Participant", y="Seconds", horizontal=True, height=240, sort=False,
+        )
+    if metrics.errors:
+        st.markdown("**Errors**: " + ", ".join(f"{name} × {count}" for name, count in metrics.errors.items()))
+    notes = ["Costs are estimates from the prices in `config/models.json`."]
+    if metrics.tokens_estimated:
+        notes.append("Some token counts were estimated locally because the provider did not report usage.")
+    notes.append("Peer evaluation and the consensus report count toward tokens and cost, not the chat limit.")
+    st.caption(" ".join(notes))
 
 
 def render_results(session: DebateSession) -> None:
     result = session.evaluation
-    tabs = st.tabs(["🏆 Ranking", "📊 Scores by dimension", "📝 Feedback", "⏱️ Usage"])
+    tabs = st.tabs(["🏆 Ranking", "📊 Scores by dimension", "📝 Feedback", "📈 Metrics"])
 
     with tabs[0]:
         if result is None:
@@ -111,8 +135,4 @@ def render_results(session: DebateSession) -> None:
                     st.markdown(evaluation.reasoning)
 
     with tabs[3]:
-        st.dataframe(usage_rows(session), hide_index=True, use_container_width=True)
-        st.caption(
-            f"Total tokens this debate: {session.total_tokens:,} (budget {session.max_total_tokens:,}). "
-            "Counts marked 'estimated' were counted locally because the provider did not report usage."
-        )
+        render_metrics(session)

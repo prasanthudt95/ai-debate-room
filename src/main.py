@@ -11,17 +11,24 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
+import os
 import sys
 
 from dotenv import load_dotenv
 
-from src.config.config_loader import ConfigError, load_config, missing_api_keys, resolve_generation_settings
+from src.config.config_loader import (
+    ConfigError,
+    load_config,
+    missing_api_keys,
+    resolve_generation_settings,
+)
+from src.logging_config import configure_logging
 from src.models.schemas import ChatMessage, EventType, LLMRequest, Role
 from src.orchestration.debate_engine import DebateEngine, DebateSetup, DebateSetupError
 from src.providers.base import ProviderError
 from src.providers.demo_responder import demo_provider_builder
 from src.providers.provider_factory import build_provider
+from src.services.metrics import compute_metrics, format_cost
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -162,6 +169,7 @@ async def _debate(args: argparse.Namespace) -> int:
         peer_evaluation=False if getattr(args, "no_evaluation", False) else None,
         final_consensus=False if getattr(args, "no_consensus", False) else None,
         synthesis_participant=getattr(args, "synthesis", None),
+        max_cost_usd=getattr(args, "max_cost", None),
     )
     session = engine.start_debate(setup, args.topic)
     names = {
@@ -180,8 +188,21 @@ async def _debate(args: argparse.Namespace) -> int:
                 await _print_events(engine.send_message(session, message), names)
     finally:
         await engine.sessions.close_all()
-    print(f"\nTotal tokens: {session.total_tokens}   Turns used per model: {session.turn_counter.used}")
+    _print_metrics(session)
     return 0
+
+
+def _print_metrics(session) -> None:
+    m = compute_metrics(session)
+    print("\nParticipant      Calls  Failed  Retries  Tokens in  Tokens out  Est. cost   Avg s")
+    for p in m.participants:
+        avg = f"{p.avg_latency_s:.1f}" if p.avg_latency_s is not None else "-"
+        print(f"{p.display_name:<16} {p.calls:<6} {p.failed:<7} {p.retries:<8} {p.input_tokens:<10} "
+              f"{p.output_tokens:<11} {format_cost(p.cost_usd):<11} {avg}")
+    budget = f"{m.total_tokens:,} / {m.max_total_tokens:,} tokens ({m.token_budget_used:.0%} of budget)"
+    cost = format_cost(m.cost_usd) + ("" if m.cost_complete else " (some models unpriced)")
+    print(f"Total: {budget}, estimated cost {cost}. Turns used per model: {session.turn_counter.used}")
+    print("Costs are estimates from config/models.json prices, not a provider bill.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -214,13 +235,11 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--no-evaluation", action="store_true", help="skip peer evaluation")
             p.add_argument("--no-consensus", action="store_true", help="skip the consensus report")
             p.add_argument("--synthesis", type=int, choices=[0, 1, 2], help="participant (0-2) who writes the report")
+            p.add_argument("--max-cost", type=float, default=None, help="estimated cost limit in USD for this debate")
     args = parser.parse_args(argv)
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.WARNING,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
     load_dotenv()
+    configure_logging("DEBUG" if args.verbose else os.environ.get("DEBATE_ROOM_LOG_LEVEL", "WARNING"))
 
     try:
         if args.command == "check":

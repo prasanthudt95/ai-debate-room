@@ -50,16 +50,19 @@ class MockProvider(BaseProvider):
         text = step(request) if callable(step) else step
         if not text.strip():
             raise EmptyResponseError("mock returned empty text", model_id=self.model_id)
-        return text
+        # Like a real model, stop at the output limit (about 4 characters per token).
+        limit = request.max_output_tokens * 4 if request.max_output_tokens else None
+        return text[:limit] if limit and len(text) > limit else text
 
     def _response(self, request: LLMRequest, text: str, started: float) -> LLMResponse:
+        limit = request.max_output_tokens * 4 if request.max_output_tokens else None
         return LLMResponse(
             text=text,
             model_id=self.model_id,
             provider_model_id=self.model.provider_model_id,
             usage=TokenUsage.estimate(request, text),
             latency_ms=(time.perf_counter() - started) * 1000,
-            finish_reason="stop",
+            finish_reason="length" if limit and len(text) >= limit else "stop",
         )
 
     async def _generate(self, request: LLMRequest) -> LLMResponse:

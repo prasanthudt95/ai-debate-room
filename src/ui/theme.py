@@ -25,7 +25,9 @@ BASE_CSS = """
 .room-header { background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
   padding: 14px 18px; margin-bottom: 14px; }
 .room-title { font-size: 1.25rem; font-weight: 700; display: flex; align-items: center; gap: 10px; }
-.room-sub { color: var(--muted); font-size: .85rem; margin-top: 2px; }
+.room-sub { color: var(--muted); font-size: .85rem; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.room-usage { margin-left: auto; font-variant-numeric: tabular-nums; }
+.note-warn { color: var(--warn); font-size: .78rem; margin: 2px 0 4px; }
 .room-people { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .chip { display: inline-flex; align-items: center; gap: 8px; background: var(--panel-2);
   border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px 4px 4px; font-size: .82rem; }

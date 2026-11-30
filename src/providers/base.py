@@ -30,6 +30,7 @@ class ProviderError(Exception):
 
     retryable: bool = False
     user_message: str = "The model request failed."
+    attempts: int = 1  # requests sent before giving up (set by the retry loop)
 
     def __init__(self, message: str, *, model_id: str | None = None):
         super().__init__(message)
@@ -204,6 +205,7 @@ class BaseProvider(ABC):
         """Re-raise the error, or sleep before the next retry."""
         if error.model_id is None:
             error.model_id = self.model_id
+        error.attempts = attempt
         if not error.retryable or attempt > self.max_retries:
             logger.error(
                 "model=%s attempt=%d failed: %s: %s", self.model_id, attempt, type(error).__name__, error

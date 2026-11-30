@@ -27,13 +27,20 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config.config_loader import AppConfig, ConfigError, load_config, missing_api_keys
+from src.config.config_loader import (
+    AppConfig,
+    ConfigError,
+    load_config,
+    missing_api_keys,
+)
+from src.logging_config import configure_logging
 from src.models.configuration import KEYLESS_PROVIDER_TYPES
 from src.models.schemas import DebateEvent
 from src.orchestration.debate_engine import DebateEngine, DebateSetup, DebateSetupError
 from src.providers.base import ProviderError
 from src.providers.demo_responder import demo_provider_builder
 from src.providers.provider_factory import build_provider
+from src.services.metrics import compute_metrics, summarize_sessions
 from src.services.session_manager import DebateSession
 
 logger = logging.getLogger(__name__)
@@ -107,6 +114,8 @@ def session_detail(session: DebateSession) -> dict[str, Any]:
         "consensus": session.consensus.model_dump(mode="json") if session.consensus else None,
         "total_tokens": session.total_tokens,
         "max_total_tokens": session.max_total_tokens,
+        "estimated_cost_usd": round(session.total_cost_usd, 6),
+        "max_cost_usd": session.max_cost_usd,
     }
 
 
@@ -238,6 +247,15 @@ def create_app(
             },
         }
 
+    @app.get("/metrics")
+    async def app_metrics() -> dict[str, Any]:
+        """Totals across all debates kept by this server (tokens, estimated cost, failures by model)."""
+        return summarize_sessions(engine().sessions.list())
+
+    @app.get("/debates/{session_id}/metrics")
+    async def debate_metrics(session_id: str) -> dict[str, Any]:
+        return compute_metrics(get_session(session_id)).to_dict()
+
     @app.get("/debates")
     async def list_debates() -> list[dict[str, Any]]:
         return [session_summary(s) for s in engine().sessions.list()]
@@ -301,4 +319,5 @@ def create_app(
 
 
 load_dotenv(ROOT / ".env")
+configure_logging()
 app = create_app()

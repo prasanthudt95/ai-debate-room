@@ -21,7 +21,12 @@ import httpx
 
 from src.models.configuration import Capability, ModelConfig, ProviderConfig
 from src.models.schemas import LLMRequest, LLMResponse, Role, StreamChunk, TokenUsage
-from src.providers.base import BadRequestError, BaseProvider, EmptyResponseError, ProviderError
+from src.providers.base import (
+    BadRequestError,
+    BaseProvider,
+    EmptyResponseError,
+    ProviderError,
+)
 from src.providers.http_errors import error_for_response, error_for_transport
 
 logger = logging.getLogger(__name__)

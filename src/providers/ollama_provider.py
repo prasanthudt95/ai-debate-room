@@ -18,8 +18,17 @@ import httpx
 
 from src.models.configuration import Capability, ModelConfig, ProviderConfig
 from src.models.schemas import LLMRequest, LLMResponse, Role, StreamChunk, TokenUsage
-from src.providers.base import BaseProvider, EmptyResponseError, ProviderError, ProviderUnavailableError
-from src.providers.http_errors import error_for_response, error_for_status, error_for_transport
+from src.providers.base import (
+    BaseProvider,
+    EmptyResponseError,
+    ProviderError,
+    ProviderUnavailableError,
+)
+from src.providers.http_errors import (
+    error_for_response,
+    error_for_status,
+    error_for_transport,
+)
 
 
 class OllamaProvider(BaseProvider):

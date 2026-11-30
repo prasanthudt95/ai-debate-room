@@ -16,6 +16,7 @@ from src.models.reports import ConsensusReport, EvaluationResult, PeerEvaluation
 from src.models.schemas import DebateMessage, MessageStatus, Participant, TokenUsage
 from src.prompts.prompt_manager import DebateContext
 from src.providers.base import BaseProvider
+from src.services.metrics import CallRecord, estimate_cost
 
 logger = logging.getLogger(__name__)
 
@@ -128,15 +129,50 @@ class DebateSession:
     evaluation_failures: dict[int, str] = field(default_factory=dict)
     evaluation: EvaluationResult | None = None  # aggregated scores and ranking
     consensus: ConsensusReport | None = None
-    report_usage: list[TokenUsage] = field(default_factory=list)  # evaluation + consensus calls
+    calls: list[CallRecord] = field(default_factory=list)  # every model call, failed ones included
+    max_cost_usd: float | None = None  # optional estimated-cost limit for this debate
     failed_turns: dict[int, FailedTurn] = field(default_factory=dict)
     status: SessionStatus = SessionStatus.CREATED
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     @property
     def total_tokens(self) -> int:
-        chat = sum(m.usage.total_tokens for m in self.transcript if m.usage and m.kind is not ReportPhase.CONSENSUS)
-        return chat + sum(u.total_tokens for u in self.report_usage)
+        return sum(c.usage.total_tokens for c in self.calls if c.usage)
+
+    @property
+    def total_cost_usd(self) -> float:
+        """Estimated cost so far (models without pricing count as 0)."""
+        return sum(c.cost_usd for c in self.calls if c.cost_usd is not None)
+
+    def budget_problem(self) -> str | None:
+        """Why no further model call may start, or None. Checked before each call, so one
+        call that is already running can take the total slightly over a limit."""
+        if self.total_tokens >= self.max_total_tokens:
+            return f"The debate reached its token budget of {self.max_total_tokens:,} tokens."
+        if self.max_cost_usd is not None and self.total_cost_usd >= self.max_cost_usd:
+            return f"The debate reached its estimated cost limit of ${self.max_cost_usd:.2f}."
+        return None
+
+    def record_call(
+        self,
+        participant: Participant,
+        phase: TurnKind | ReportPhase,
+        *,
+        ok: bool,
+        usage: TokenUsage | None = None,
+        **details: object,
+    ) -> CallRecord:
+        record = CallRecord(
+            participant_index=participant.index,
+            model_id=participant.model.id,
+            phase=phase,
+            ok=ok,
+            usage=usage,
+            cost_usd=estimate_cost(participant.model.pricing, usage),
+            **details,  # type: ignore[arg-type]
+        )
+        self.calls.append(record)
+        return record
 
     @property
     def token_budget_left(self) -> int:

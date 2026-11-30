@@ -19,6 +19,7 @@ import streamlit as st  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 
 from src.config.config_loader import ConfigError, load_config  # noqa: E402
+from src.logging_config import configure_logging  # noqa: E402
 from src.models.configuration import ReportPhase  # noqa: E402
 from src.models.schemas import ChatMessage, LLMRequest, Role  # noqa: E402
 from src.orchestration.debate_engine import DebateEngine, DebateSetup, DebateSetupError  # noqa: E402
@@ -26,13 +27,28 @@ from src.providers.base import ProviderError  # noqa: E402
 from src.providers.demo_responder import demo_provider_builder  # noqa: E402
 from src.providers.provider_factory import build_provider  # noqa: E402
 from src.services.session_manager import DebateSession, SessionStatus  # noqa: E402
-from src.ui.chat_interface import render_header, render_timeline, render_typing, status_text  # noqa: E402
+from src.ui.chat_interface import (  # noqa: E402
+    render_header,
+    render_timeline,
+    render_typing,
+    status_text,
+    usage_text,
+)
 from src.ui.results_dashboard import render_results  # noqa: E402
 from src.ui.runtime import BackgroundLoop, DebateJob, start_job  # noqa: E402
 from src.ui.sidebar import SidebarChoices, render_sidebar  # noqa: E402
 from src.ui.theme import BASE_CSS, avatar_for, participant_colors, participant_css  # noqa: E402
 
 load_dotenv(ROOT / ".env")
+
+
+@st.cache_resource
+def _setup_logging() -> bool:
+    configure_logging()
+    return True
+
+
+_setup_logging()
 st.set_page_config(page_title="AI Debate Room", page_icon="💬", layout="wide", initial_sidebar_state="expanded")
 st.markdown(BASE_CSS, unsafe_allow_html=True)
 
@@ -186,7 +202,15 @@ def main() -> None:
         if choices.setup["custom_domain"] is not None:
             domain_name = choices.setup["custom_domain"].name
     st.markdown(participant_css(colors), unsafe_allow_html=True)
-    render_header(config.debate_settings.room_name, domain_name, people, status_text(session, job))
+    header = st.empty()
+
+    def draw_header() -> None:
+        with header.container():
+            render_header(
+                config.debate_settings.room_name, domain_name, people, status_text(session, job), usage_text(session)
+            )
+
+    draw_header()
 
     flash = st.session_state.pop("flash", None)
     if flash:
@@ -219,9 +243,10 @@ def main() -> None:
 
     # ---- results and report retries -------------------------------------------------
     if session is not None and not running:
-        if session.evaluation is not None:
+        if session.calls:
             st.markdown("<div class='phase-divider'><span>Results</span></div>", unsafe_allow_html=True)
             render_results(session)
+        if session.evaluation is not None:
             for index in list(session.evaluation.failures):
                 name = session.participants[index].display_name
                 if st.button(f"Retry evaluation by {name}", key=f"retry-eval-{index}"):
@@ -286,6 +311,8 @@ def main() -> None:
                 verb = "is evaluating the others" if job.phase is ReportPhase.PEER_EVALUATION else None
                 for index in sorted(job.typing):
                     render_typing(index, job.partial.get(index, ""), session, colors, key_suffix=f"t{tick}", verb=verb)
+            if tick % 5 == 0:
+                draw_header()  # refresh the running token and cost totals about once a second
             time.sleep(POLL_SECONDS)
         st.rerun()
 

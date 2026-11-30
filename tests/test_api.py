@@ -89,6 +89,15 @@ def test_full_debate_streams_events_and_results(client_for):
     assert detail["transcript"][0]["content"] == TOPIC
     assert [p["turns_used"] for p in detail["participants"]] == [3, 3, 3]
     assert client.get("/debates").json()[0]["id"] == session_id
+    assert detail["estimated_cost_usd"] > 0
+
+    metrics = client.get(f"/debates/{session_id}/metrics").json()
+    assert metrics["totals"]["calls"] == 13 and metrics["totals"]["failed_calls"] == 0
+    assert [p["calls"] for p in metrics["participants"]] == [5, 4, 4]
+    assert [ph["phase"] for ph in metrics["phases"]][-1] == "consensus"
+    overall = client.get("/metrics").json()
+    assert overall["debates"] == 1 and overall["calls"] == 13
+    assert overall["estimated_cost_usd"] == pytest.approx(detail["estimated_cost_usd"], rel=1e-3)
 
 
 def test_run_twice_is_a_conflict(client_for):

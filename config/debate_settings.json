@@ -40,7 +40,8 @@
     "request_timeout_seconds": 60,
     "max_retries": 2,
     "retry_backoff_seconds": 2.0,
-    "max_total_tokens_per_debate": 200000
+    "max_total_tokens_per_debate": 200000,
+    "max_estimated_cost_usd_per_debate": null
   },
   "streaming": {
     "enabled": true

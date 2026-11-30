@@ -19,13 +19,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import aclosing
+import time
 from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.config.config_loader import AppConfig, resolve_generation_settings
-from src.models.configuration import CustomDomainInput, ParticipantOverrides, ReportPhase, TurnKind
+from src.models.configuration import (
+    CustomDomainInput,
+    ParticipantOverrides,
+    ReportPhase,
+    TurnKind,
+)
 from src.models.schemas import (
     DebateEvent,
     DebateMessage,
@@ -78,6 +84,7 @@ class DebateSetup(BaseModel):
     peer_evaluation: bool | None = None  # None: use debate_settings.json
     final_consensus: bool | None = None
     synthesis_participant: int | None = Field(default=None, ge=0, le=2)  # which participant writes the report
+    max_cost_usd: float | None = Field(default=None, gt=0)  # None: use debate_settings.json (may be no limit)
 
 
 class DebateEngine:
@@ -160,6 +167,10 @@ class DebateEngine:
             providers=providers,
             turn_counter=counter,
             max_total_tokens=settings.reliability.max_total_tokens_per_debate,
+            max_cost_usd=(
+                setup.max_cost_usd if setup.max_cost_usd is not None
+                else settings.reliability.max_estimated_cost_usd_per_debate
+            ),
             stream=setup.stream if setup.stream is not None else settings.streaming.enabled,
             rounds=rounds,
             plan=plan_debate(rounds, counter.limit, counter.counted),
@@ -464,8 +475,8 @@ class DebateEngine:
         skip_reason = None
         if not session.turn_counter.can_speak(index, kind):
             skip_reason = f"{participant.display_name} has used all {session.turn_counter.limit} turns allowed by the chat limit."
-        elif session.token_budget_left <= 0:
-            skip_reason = f"The debate reached its token budget of {session.max_total_tokens}."
+        else:
+            skip_reason = session.budget_problem()
         if skip_reason:
             message = self._notice(participant, kind, round_number, MessageStatus.SKIPPED, skip_reason)
             session.add(message)
@@ -481,11 +492,15 @@ class DebateEngine:
             temperature=participant.settings.temperature,
         )
         provider = session.providers[index]
+        started = time.perf_counter()
+        first_token_ms: float | None = None
         try:
             response: LLMResponse | None = None
             if session.stream:
                 async for chunk in provider.stream(request):
                     if chunk.delta:
+                        if first_token_ms is None:
+                            first_token_ms = (time.perf_counter() - started) * 1000
                         yield event(EventType.TOKEN, delta=chunk.delta)
                     if chunk.done:
                         response = chunk.response
@@ -493,17 +508,36 @@ class DebateEngine:
                 response = await provider.generate(request)
             if response is None:
                 raise ProviderError("the stream ended without a final response", model_id=participant.model.id)
-        except ProviderError as exc:
+        except Exception as exc:  # noqa: BLE001 - one failing model must not stop the others
+            if not isinstance(exc, ProviderError):
+                logger.exception("session=%s %s %s: unexpected error", session.id, participant.display_name, kind.value)
+                text, attempts = "Something unexpected went wrong with this reply. Details are in the log.", 1
+            else:
+                text, attempts = exc.user_message, exc.attempts
+                if attempts > 1:
+                    text += f" (gave up after {attempts} attempts)"
+                logger.warning("session=%s %s %s failed: %s", session.id, participant.display_name, kind.value, exc)
             session.failed_turns[index] = FailedTurn(kind, history, instruction, round_number, keep_ids)
-            message = self._notice(
-                participant, kind, round_number, MessageStatus.ERROR, exc.user_message, error_type=type(exc).__name__
+            session.record_call(
+                participant, kind, ok=False, attempts=attempts, error_type=type(exc).__name__,
+                latency_ms=(time.perf_counter() - started) * 1000,
             )
+            message = self._notice(participant, kind, round_number, MessageStatus.ERROR, text, error_type=type(exc).__name__)
             session.add(message)
-            logger.warning("session=%s %s %s failed: %s", session.id, participant.display_name, kind.value, exc)
-            yield event(EventType.TURN_FAILED, message=message, detail=str(exc))
+            yield event(EventType.TURN_FAILED, message=message, detail=str(exc) or type(exc).__name__)
             return
 
         session.turn_counter.record(index, kind)
+        record = session.record_call(
+            participant, kind, ok=True, usage=response.usage, latency_ms=response.latency_ms,
+            first_token_ms=first_token_ms, attempts=response.attempts, truncated=response.truncated,
+        )
+        logger.info(
+            "session=%s %s %s ok: tokens_in=%d tokens_out=%d cost_usd=%s latency_ms=%.0f attempts=%d%s",
+            session.id, participant.display_name, kind.value, response.usage.input_tokens,
+            response.usage.output_tokens, "n/a" if record.cost_usd is None else f"{record.cost_usd:.6f}",
+            response.latency_ms, response.attempts, " truncated" if response.truncated else "",
+        )
         message = DebateMessage(
             speaker=SpeakerType.PARTICIPANT,
             display_name=participant.display_name,
@@ -514,6 +548,7 @@ class DebateEngine:
             round=round_number,
             usage=response.usage,
             latency_ms=response.latency_ms,
+            truncated=response.truncated,
         )
         session.add(message)
         yield event(EventType.TURN_COMPLETED, message=message)

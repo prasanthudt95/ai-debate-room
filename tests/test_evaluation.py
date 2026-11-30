@@ -100,9 +100,10 @@ async def test_full_debate_includes_evaluation_and_consensus(engine):
 
     # Reports do not use up the chat limit, but their tokens are counted.
     assert session.turn_counter.used == [3, 3, 3]
-    assert len(session.report_usage) == 4
+    reports = [c for c in session.calls if c.phase in ReportPhase]
+    assert len(reports) == 4 and all(c.ok and c.usage for c in reports)
     chat_tokens = sum(m.usage.total_tokens for m in session.transcript if m.usage and m.kind in TurnKind)
-    assert session.total_tokens == chat_tokens + sum(u.total_tokens for u in session.report_usage)
+    assert session.total_tokens == chat_tokens + sum(c.usage.total_tokens for c in reports)
 
 
 async def test_evaluators_score_only_the_other_two(engine, fleet):
@@ -166,7 +167,11 @@ async def test_failed_evaluator_is_left_out_not_invented(app_config):
     assert by_name[ALPHA].evaluations_received == 1  # only Gamma's evaluation of Alpha
     assert by_name[GAMMA].evaluations_received == 1  # only Alpha's evaluation of Gamma
     assert by_name[BETA].evaluations_received == 2
-    assert len(session.report_usage) == 3  # the failed attempts' tokens are still counted
+    evaluations = [c for c in session.calls if c.phase is ReportPhase.PEER_EVALUATION]
+    failed_call = next(c for c in evaluations if not c.ok)
+    assert failed_call.participant_index == 1 and failed_call.attempts == 2
+    assert failed_call.usage is not None  # the failed attempts' tokens are still counted
+    assert failed_call.error_type == "StructuredOutputError"
 
     retry = await collect(engine.retry_evaluation(session, 1))
     assert any(e.type is EventType.TURN_COMPLETED for e in retry)

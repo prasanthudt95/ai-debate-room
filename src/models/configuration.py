@@ -326,6 +326,8 @@ class ReliabilitySettings(StrictModel):
     max_retries: int = Field(default=2, ge=0, le=10)
     retry_backoff_seconds: float = Field(default=2.0, ge=0, le=60)
     max_total_tokens_per_debate: int = Field(default=200_000, gt=0)
+    # Optional limit on the estimated cost (from models.json pricing) of one debate; null = no limit.
+    max_estimated_cost_usd_per_debate: float | None = Field(default=None, gt=0)
 
 
 class StreamingSettings(StrictModel):

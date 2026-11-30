@@ -15,7 +15,14 @@ from __future__ import annotations
 
 import logging
 
-from src.models.schemas import ChatMessage, DebateMessage, Participant, Role, SpeakerType, estimate_tokens
+from src.models.schemas import (
+    ChatMessage,
+    DebateMessage,
+    Participant,
+    Role,
+    SpeakerType,
+    estimate_tokens,
+)
 from src.prompts.prompt_manager import DebateContext, PromptManager
 
 logger = logging.getLogger(__name__)

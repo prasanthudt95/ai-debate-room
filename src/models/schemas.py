@@ -111,7 +111,13 @@ class StreamChunk(BaseModel):
 import uuid  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 
-from src.models.configuration import GenerationSettings, ModelConfig, Personality, ReportPhase, TurnKind  # noqa: E402
+from src.models.configuration import (  # noqa: E402
+    GenerationSettings,
+    ModelConfig,
+    Personality,
+    ReportPhase,
+    TurnKind,
+)
 
 
 def _new_id() -> str:
@@ -151,6 +157,7 @@ class DebateMessage(BaseModel):
     error_type: str | None = None
     usage: TokenUsage | None = None
     latency_ms: float | None = None
+    truncated: bool = False  # the reply stopped at the participant's output-token limit
     created_at: datetime = Field(default_factory=_now)
 
     @property

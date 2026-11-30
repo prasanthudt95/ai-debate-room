@@ -26,8 +26,13 @@ from src.models.schemas import (
     estimate_tokens,
 )
 from src.orchestration.conversation_manager import ConversationManager
-from src.orchestration.debate_evaluator import report_max_tokens, report_temperature
-from src.orchestration.structured_output import StructuredOutputError, combine_usage, request_structured
+from src.orchestration.debate_evaluator import (
+    record_failure,
+    record_success,
+    report_max_tokens,
+    report_temperature,
+)
+from src.orchestration.structured_output import request_structured
 from src.prompts.prompt_manager import PromptManager
 from src.providers.base import ProviderError
 from src.services.session_manager import DebateSession
@@ -80,6 +85,21 @@ class ConsensusEngine:
         def event(type_: EventType, **kw: object) -> DebateEvent:
             return DebateEvent(type=type_, session_id=session.id, phase=PHASE, participant_index=synthesis.index, **kw)
 
+        problem = session.budget_problem()
+        if problem:
+            message = DebateMessage(
+                speaker=SpeakerType.PARTICIPANT,
+                display_name=synthesis.display_name,
+                content=f"The consensus report was not written: {problem}",
+                participant_index=synthesis.index,
+                model_id=synthesis.model.id,
+                kind=PHASE,
+                status=MessageStatus.SKIPPED,
+            )
+            session.add(message)
+            yield event(EventType.TURN_SKIPPED, message=message, detail=problem)
+            return
+
         yield event(EventType.TURN_STARTED)
         request, json_format = self.build_request(session)
 
@@ -95,16 +115,18 @@ class ConsensusEngine:
                 json_format=json_format,
                 repair_attempts=self.settings.json_repair_attempts,
             )
-        except ProviderError as exc:
-            if isinstance(exc, StructuredOutputError):
-                usage = combine_usage(exc.responses)
-                if usage:
-                    session.report_usage.append(usage)
-            logger.warning("session=%s consensus by %s failed: %s", session.id, synthesis.display_name, exc)
+        except Exception as exc:  # noqa: BLE001 - shown as a failed report, never invented
+            record_failure(session, synthesis, PHASE, exc)
+            if isinstance(exc, ProviderError):
+                logger.warning("session=%s consensus by %s failed: %s", session.id, synthesis.display_name, exc)
+                reason = exc.user_message
+            else:
+                logger.exception("session=%s consensus by %s: unexpected error", session.id, synthesis.display_name)
+                reason = "something unexpected went wrong; details are in the log."
             message = DebateMessage(
                 speaker=SpeakerType.PARTICIPANT,
                 display_name=synthesis.display_name,
-                content=f"The consensus report could not be written: {exc.user_message}",
+                content=f"The consensus report could not be written: {reason}",
                 participant_index=synthesis.index,
                 model_id=synthesis.model.id,
                 kind=PHASE,
@@ -112,12 +134,10 @@ class ConsensusEngine:
                 error_type=type(exc).__name__,
             )
             session.add(message)
-            yield event(EventType.TURN_FAILED, message=message, detail=str(exc))
+            yield event(EventType.TURN_FAILED, message=message, detail=str(exc) or type(exc).__name__)
             return
 
-        usage = combine_usage(responses)
-        if usage:
-            session.report_usage.append(usage)
+        usage = record_success(session, synthesis, PHASE, responses)
         report = report.model_copy(update={"usage": usage, "attempts": len(responses)})
         session.consensus = report
         names = {p.index: p.display_name for p in session.participants}

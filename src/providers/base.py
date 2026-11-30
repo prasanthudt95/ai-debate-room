@@ -101,8 +101,8 @@ class BaseProvider(ABC):
     ):
         self.model = model
         self.provider_config = provider_config
-        self.timeout_seconds = timeout_seconds if timeout_seconds is not None else provider_config.timeout_seconds
-        self.max_retries = max_retries if max_retries is not None else provider_config.max_retries
+        self.timeout_seconds = next(v for v in (timeout_seconds, provider_config.timeout_seconds, 60.0) if v is not None)
+        self.max_retries = next(v for v in (max_retries, provider_config.max_retries, 2) if v is not None)
         self.retry_backoff_seconds = retry_backoff_seconds
         self._sleep = sleep
 

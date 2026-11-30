@@ -45,7 +45,7 @@ class PromptManager:
             "display_name": participant.display_name,
             "model_name": participant.model.display_name,
             "personality_name": participant.personality.name,
-            "personality_instructions": participant.personality.instructions,
+            "personality_instructions": self.personality_text(participant),
             "domain_name": context.domain_name,
             "domain_instructions": context.domain_instructions or "None given.",
             "template_name": context.template_name,
@@ -53,6 +53,13 @@ class PromptManager:
             "roster": ", ".join(self.participant_label(p) for p in roster),
             "max_output_tokens": participant.settings.max_output_tokens,
         }
+
+    def personality_text(self, participant: Participant) -> str:
+        """The personality's instructions plus any behaviour rules it switches on."""
+        text = participant.personality.instructions
+        if participant.personality.behaviour.agreement_requires_justification:
+            text = f"{text} {self.prompts.behaviour.agreement_requires_justification}"
+        return text
 
     def system_prompt(self, participant: Participant, roster: list[Participant], context: DebateContext) -> str:
         return self.prompts.system.format(**self.participant_values(participant, roster, context))

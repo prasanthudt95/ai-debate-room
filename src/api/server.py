@@ -155,7 +155,7 @@ def create_app(
 
     app = FastAPI(
         title="AI Debate Room API",
-        version="0.5.0",
+        version="1.0.0",
         description="Three language models debate a topic, evaluate each other and write a consensus report.",
         lifespan=lifespan,
     )

@@ -1,6 +1,6 @@
 [project]
 name = "ai-debate-room"
-version = "0.1.0"
+version = "1.0.0"
 description = "Configurable multi-LLM collaborative debate platform"
 requires-python = ">=3.11"
 

@@ -338,3 +338,15 @@ def test_prompts_file_rejects_unknown_placeholder(edit_config):
 
     with pytest.raises(ConfigError, match="unknown placeholder.*topik"):
         load_config(edit_config("prompts.json", bad))
+
+
+def test_agreement_rule_only_for_personalities_that_ask_for_it(app_config):
+    fleet = MockFleet()
+    engine = DebateEngine(app_config, provider_builder=fleet)
+    session = engine.start_debate(setup_for(), TOPIC)
+    for participant in session.participants:
+        system = engine.prompts.system_prompt(participant, session.participants, session.context)
+        wanted = participant.personality.behaviour.agreement_requires_justification
+        rule = app_config.prompts.behaviour.agreement_requires_justification
+        assert (rule in system) is wanted
+    assert any(p.personality.behaviour.agreement_requires_justification for p in session.participants)

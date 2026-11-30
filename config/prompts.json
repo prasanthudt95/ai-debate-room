@@ -12,6 +12,9 @@
     "user_label": "User",
     "trimmed_notice": "[{count} earlier message(s) omitted to fit {display_name}'s input limit]"
   },
+  "behaviour": {
+    "agreement_requires_justification": "Whenever you agree with another participant, say exactly why: which evidence or reasoning convinced you. Do not agree just to reach consensus."
+  },
   "reports": {
     "peer_evaluation": "The debate is over. As {display_name}, evaluate the other two participants: {others}. Do not evaluate yourself.\n\nDebate question: {topic}\n\nScore each of them from {score_min} (poor) to {score_max} (excellent) on these dimensions:\n{dimensions}\n{criteria}\nJudge the quality of their reasoning and contributions, not whether they agreed with you. Base every judgement on what they actually said in the debate above.\n\nReply with JSON only, no other text, in exactly this format:\n{json_format}",
     "consensus_system": "You are {display_name} ({model_name}), and you have been asked to act as the neutral moderator who writes the final report of a debate in the \"{domain_name}\" domain between {roster}. Set aside the role you played in the debate. Report fairly on every participant, including yourself, and be honest about disagreements.",

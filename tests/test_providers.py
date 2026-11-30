@@ -451,3 +451,24 @@ async def test_openai_empty_content(openai_provider, http):
     provider, _ = openai_provider([http.Response(200, json=completion_body(content=""))], max_retries=0)
     with pytest.raises(EmptyResponseError):
         await provider.generate(make_request())
+
+
+def test_timeouts_and_retries_fall_back_to_debate_settings(edit_config):
+    from src.config.config_loader import load_config
+    from src.providers.provider_factory import build_provider
+
+    def change_models(data):
+        data["providers"]["openai"].pop("timeout_seconds", None)
+        data["providers"]["openai"].pop("max_retries", None)
+
+    edit_config("models.json", change_models)
+    path = edit_config(
+        "debate_settings.json",
+        lambda d: d["reliability"].update(request_timeout_seconds=12, max_retries=4),
+    )
+    config = load_config(path)
+    env = {"OPENAI_API_KEY": "sk-test", "GEMINI_API_KEY": "g-test"}
+    openai = build_provider(config, "gpt-4o-mini", env=env)
+    assert (openai.timeout_seconds, openai.max_retries) == (12, 4)
+    gemini = build_provider(config, "gemini-2.5-flash", env=env)  # sets its own values in models.json
+    assert (gemini.timeout_seconds, gemini.max_retries) == (60, 2)

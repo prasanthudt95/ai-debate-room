@@ -55,8 +55,9 @@ class Capability(str, Enum):
 class ProviderConfig(StrictModel):
     type: ProviderType
     base_url: str | None = None
-    timeout_seconds: float = Field(default=60, gt=0, le=600)
-    max_retries: int = Field(default=2, ge=0, le=10)
+    # null: use debate_settings.json -> reliability (request_timeout_seconds, max_retries)
+    timeout_seconds: float | None = Field(default=None, gt=0, le=600)
+    max_retries: int | None = Field(default=None, ge=0, le=10)
 
     @model_validator(mode="after")
     def _base_url_required(self) -> ProviderConfig:
@@ -481,11 +482,21 @@ class ReportPrompts(StrictModel):
         return self
 
 
+class BehaviourPrompts(StrictModel):
+    """Text added to a personality's instructions when its ``behaviour`` switches a rule on."""
+
+    agreement_requires_justification: str = (
+        "Whenever you agree with another participant, say exactly why: which evidence or reasoning convinced you. "
+        "Do not agree just to reach consensus."
+    )
+
+
 class PromptsFile(StrictModel):
     schema_version: Literal[1]
     system: str = Field(min_length=1)
     phases: dict[TurnKind, str]
     transcript: TranscriptPrompts = Field(default_factory=TranscriptPrompts)
+    behaviour: BehaviourPrompts = Field(default_factory=BehaviourPrompts)
     reports: ReportPrompts
 
     @model_validator(mode="after")

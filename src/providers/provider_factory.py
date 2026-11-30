@@ -59,5 +59,17 @@ def build_provider(
 
     require_api_keys(config, [model_id], environment)
     api_key = environment.get(model.api_key_env) if model.api_key_env else None
-    kwargs.setdefault("retry_backoff_seconds", config.debate_settings.reliability.retry_backoff_seconds)
+    # A provider's own timeout and retry count (models.json) win over the app-wide defaults
+    # in debate_settings.json -> reliability.
+    reliability = config.debate_settings.reliability
+    kwargs.setdefault(
+        "timeout_seconds",
+        provider_config.timeout_seconds if provider_config.timeout_seconds is not None
+        else reliability.request_timeout_seconds,
+    )
+    kwargs.setdefault(
+        "max_retries",
+        provider_config.max_retries if provider_config.max_retries is not None else reliability.max_retries,
+    )
+    kwargs.setdefault("retry_backoff_seconds", reliability.retry_backoff_seconds)
     return builder(model, provider_config, api_key, kwargs)

@@ -11,11 +11,10 @@ from typing import Any
 import pytest
 
 from src.config.config_loader import ConfigError, load_config
-from src.models.configuration import CustomDomainInput, ParticipantOverrides, ProviderConfig, ProviderType, TurnKind
+from src.models.configuration import CustomDomainInput, ParticipantOverrides, TurnKind
 from src.models.schemas import DebateMessage, EventType, MessageStatus, Role, SpeakerType
 from src.orchestration.debate_engine import DebateEngine, DebateSetup, DebateSetupError
 from src.providers.base import AuthenticationError, ProviderUnavailableError
-from src.providers.mock_provider import MockProvider
 from src.services.session_manager import SessionManager, SessionStatus, TurnCounter
 from tests.helpers import MockFleet, collect
 

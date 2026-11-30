@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Union
@@ -28,6 +29,8 @@ class MockProvider(BaseProvider):
         script: list[ScriptStep] | None = None,
         default_reply: str | None = None,
         chunk_size: int = 8,
+        chunk_delay: float = 0.0,
+        first_token_delay: float = 0.0,
         **kwargs: Any,
     ):
         kwargs.setdefault("retry_backoff_seconds", 0.0)
@@ -35,6 +38,8 @@ class MockProvider(BaseProvider):
         self.script: list[ScriptStep] = list(script or [])
         self.default_reply = default_reply if default_reply is not None else f"[{model.display_name}] mock reply"
         self.chunk_size = chunk_size
+        self.chunk_delay = chunk_delay  # seconds between streamed chunks (demo realism)
+        self.first_token_delay = first_token_delay  # seconds of "thinking" before replying
         self.requests: list[LLMRequest] = []
 
     def _next_text(self, request: LLMRequest) -> str:
@@ -59,11 +64,18 @@ class MockProvider(BaseProvider):
 
     async def _generate(self, request: LLMRequest) -> LLMResponse:
         started = time.perf_counter()
-        return self._response(request, self._next_text(request), started)
+        text = self._next_text(request)
+        if self.first_token_delay:
+            await asyncio.sleep(self.first_token_delay)
+        return self._response(request, text, started)
 
     async def _stream(self, request: LLMRequest) -> AsyncIterator[StreamChunk]:
         started = time.perf_counter()
         text = self._next_text(request)
+        if self.first_token_delay:
+            await asyncio.sleep(self.first_token_delay)
         for i in range(0, len(text), self.chunk_size):
+            if self.chunk_delay and i:
+                await asyncio.sleep(self.chunk_delay)
             yield StreamChunk(delta=text[i : i + self.chunk_size])
         yield StreamChunk(done=True, response=self._response(request, text, started))

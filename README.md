@@ -2,7 +2,11 @@
 
 A configurable multi-LLM debate platform: three models discuss a problem in one shared group chat, challenge each other, score each other and produce a final consensus.
 
-> **Status: Phase 4 of 7.** Configuration, three provider adapters (OpenAI-compatible, Gemini, Ollama), the full debate flow (openings, rounds, final positions, follow-ups, chat limit), peer evaluation with ranking, and the final consensus report are built and tested with mock providers. The chat UI comes in Phase 5. Full documentation arrives in Phase 7.
+> **Status: Phase 5 of 7.** Configuration, three provider adapters (OpenAI-compatible, Gemini, Ollama), the full debate flow, peer evaluation, the consensus report, a dark group-chat UI in Streamlit and a FastAPI server are built and tested with mock providers. Cost tracking and the metrics dashboard come in Phase 6; full documentation in Phase 7.
+
+![Debate room in demo mode](screenshots/demo_debate.png)
+
+*Screenshots are from demo mode: the replies are canned placeholder text, not real model output.*
 
 ## What is built so far
 
@@ -30,6 +34,9 @@ A configurable multi-LLM debate platform: three models discuss a problem in one 
 | JSON validation with repair attempts; failures reported, never invented | `src/orchestration/structured_output.py` | Done, tested |
 | Aggregated scores, ranking, most valuable contribution, winner (ties reported) | `aggregate_evaluations()` | Done, tested |
 | Final consensus report (10 sections), genuine consensus vs moderator's view | `src/orchestration/consensus_engine.py` | Done, tested |
+| Streamlit group-chat UI: sidebar settings, live typing and streaming, phase dividers, Stop, Retry, New debate, Clear, follow-ups, results tabs | `src/ui/` | Done; smoke-tested with `AppTest` and driven end to end in headless Chromium |
+| Demo mode (no API keys, no network, clearly labelled replies) | `src/providers/demo_responder.py` | Done |
+| FastAPI server with streamed events (Server-Sent Events) | `src/api/server.py` | Done, tested with `TestClient`; run live in demo mode |
 
 ## Setup
 
@@ -42,7 +49,49 @@ pip install -r requirements.txt
 cp .env.example .env             # then add your API key(s)
 ```
 
-## Commands
+## Run the app
+
+```bash
+streamlit run src/ui/app.py
+```
+
+Open http://localhost:8501. With no API keys in `.env`, demo mode is switched on so you can try the interface; switch it off once keys are set. Pick a domain, prompt and three models in the sidebar (each with its own temperature, output and input limits), optionally turn on the chat limit, then type a topic. Click **Test connection** to check your keys with one tiny request per model.
+
+While the models work, each one shows a typing bubble and its reply streams in. **Stop** cancels the requests in flight. A failed model shows a red bubble with **Retry**; the others carry on. When the debate ends, the results panel shows the peer-evaluation ranking, scores by dimension, feedback and token usage. Type in the box to send a follow-up to all three models. **New debate** keeps the current one under *Debates* in the sidebar; **Clear conversation** removes it.
+
+## Run the API
+
+```bash
+uvicorn src.api.server:app --reload           # real providers (keys from .env)
+DEBATE_ROOM_DEMO=1 uvicorn src.api.server:app # demo mode
+```
+
+Interactive docs at http://localhost:8000/docs.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/health` | Status and demo mode |
+| GET | `/config` | Enabled models (with API key status), domains, templates, personalities, defaults |
+| POST | `/debates` | Create a debate (body: the setup fields plus `topic`, optional `"demo": true`) |
+| POST | `/debates/{id}/run` | Run the whole debate; streams events |
+| POST | `/debates/{id}/messages` | Send a follow-up (`{"text": "..."}`); streams events |
+| POST | `/debates/{id}/retry/{participant}` | Retry a failed turn; streams events |
+| POST | `/debates/{id}/evaluation` | Run peer evaluation (if it was off); streams events |
+| POST | `/debates/{id}/evaluation/retry/{participant}` | Retry a failed evaluation; streams events |
+| POST | `/debates/{id}/consensus` | Run or re-run the consensus report; streams events |
+| GET | `/debates`, `/debates/{id}` | List debates; full transcript, scores, consensus and token totals |
+| DELETE | `/debates/{id}` | Close and remove a debate |
+
+Streaming endpoints answer with `text/event-stream`: one `event: <type>` / `data: <json>` block per engine event (`phase_started`, `turn_started`, `token`, `turn_completed`, `turn_failed`, ...), ending with `event: done`. Closing the connection stops the step, like the Stop button. A step that cannot run (for example, running a debate twice) returns `409`.
+
+```bash
+ID=$(curl -s -X POST localhost:8000/debates -H 'content-type: application/json' \
+  -d '{"domain_id":"general","model_ids":["gpt-4o-mini","gpt-4o","gemini-2.5-flash"],"rounds":2,"topic":"Is remote work better?"}' | jq -r .id)
+curl -N -X POST localhost:8000/debates/$ID/run
+curl -s localhost:8000/debates/$ID | jq .evaluation.standings
+```
+
+## Command line
 
 ```bash
 python -m src.main check                  # validate config/ and show which API keys are missing
@@ -99,7 +148,8 @@ src/providers/   provider interface, adapters, factory, mock
 src/prompts/     prompt rendering from config/prompts.json
 src/orchestration/  debate engine and conversation manager
 src/services/    debate sessions and turn counter
-src/api, src/ui  later phases
+src/ui/          Streamlit app: app.py (page), sidebar, chat timeline, results, theme, background runtime
+src/api/         FastAPI server
 tests/           pytest suite (mock providers only)
 scripts/         live smoke test
 ```

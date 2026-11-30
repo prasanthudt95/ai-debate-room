@@ -17,12 +17,10 @@ import sys
 from dotenv import load_dotenv
 
 from src.config.config_loader import ConfigError, load_config, missing_api_keys, resolve_generation_settings
-from src.models.configuration import ProviderConfig, ProviderType
 from src.models.schemas import ChatMessage, EventType, LLMRequest, Role
 from src.orchestration.debate_engine import DebateEngine, DebateSetup, DebateSetupError
 from src.providers.base import ProviderError
-from src.providers.demo_responder import demo_responder
-from src.providers.mock_provider import MockProvider
+from src.providers.demo_responder import demo_provider_builder
 from src.providers.provider_factory import build_provider
 
 
@@ -98,8 +96,7 @@ async def _ping(args: argparse.Namespace) -> int:
 
 def _mock_builder(cfg, model_id):
     """Offline demo provider: canned replies (and valid report JSON), no API keys."""
-    model = cfg.get_model(model_id)
-    return MockProvider(model, ProviderConfig(type=ProviderType.MOCK), script=[demo_responder(model.display_name)] * 1000)
+    return demo_provider_builder(cfg, model_id)
 
 
 PHASE_TITLES = {

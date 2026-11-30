@@ -68,6 +68,26 @@ def demo_responder(display_name: str) -> Callable[[LLMRequest], str]:
                 }
             )
         turn["n"] += 1
-        return f"(mock reply {turn['n']} from {display_name})"
+        return (
+            f"**Demo reply {turn['n']} from {display_name}.** This text is generated locally in demo mode, "
+            "without calling any language model, so you can try the interface without API keys. "
+            "With real models configured, this bubble shows the model's actual argument, streamed as it is written."
+        )
 
     return reply
+
+
+def demo_provider_builder(config, model_id: str, *, chunk_delay: float = 0.0, first_token_delay: float = 0.0):
+    """Provider factory for demo mode: one mock provider per model, no API keys, no network."""
+    from src.models.configuration import ProviderConfig, ProviderType
+    from src.providers.mock_provider import MockProvider
+
+    model = config.get_model(model_id)
+    return MockProvider(
+        model,
+        ProviderConfig(type=ProviderType.MOCK),
+        script=[demo_responder(model.display_name)] * 10_000,
+        chunk_size=12,
+        chunk_delay=chunk_delay,
+        first_token_delay=first_token_delay,
+    )

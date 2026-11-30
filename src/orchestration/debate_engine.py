@@ -25,7 +25,7 @@ from collections.abc import AsyncIterator, Callable
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.config.config_loader import AppConfig, resolve_generation_settings
-from src.models.configuration import CustomDomainInput, ParticipantOverrides, TurnKind
+from src.models.configuration import CustomDomainInput, ParticipantOverrides, ReportPhase, TurnKind
 from src.models.schemas import (
     DebateEvent,
     DebateMessage,
@@ -36,7 +36,9 @@ from src.models.schemas import (
     Participant,
     SpeakerType,
 )
+from src.orchestration.consensus_engine import ConsensusEngine
 from src.orchestration.conversation_manager import ConversationManager
+from src.orchestration.debate_evaluator import DebateEvaluator
 from src.prompts.prompt_manager import DebateContext, PromptManager
 from src.providers.base import BaseProvider, ProviderError
 from src.providers.provider_factory import build_provider
@@ -73,6 +75,9 @@ class DebateSetup(BaseModel):
     turn_limit_enabled: bool | None = None  # None: use debate_settings.json
     max_turns_per_model: int | None = None
     stream: bool | None = None
+    peer_evaluation: bool | None = None  # None: use debate_settings.json
+    final_consensus: bool | None = None
+    synthesis_participant: int | None = Field(default=None, ge=0, le=2)  # which participant writes the report
 
 
 class DebateEngine:
@@ -87,6 +92,8 @@ class DebateEngine:
         self._build_provider = provider_builder or (lambda cfg, model_id: build_provider(cfg, model_id))
         self.prompts = PromptManager(config.prompts)
         self.conversation = ConversationManager(self.prompts)
+        self.evaluator = DebateEvaluator(config, self.prompts, self.conversation)
+        self.consensus = ConsensusEngine(config, self.prompts, self.conversation)
 
     # =================================================================== #
     # Initialisation
@@ -158,6 +165,13 @@ class DebateEngine:
             plan=plan_debate(rounds, counter.limit, counter.counted),
             domain_id=setup.domain_id,
             template_id=template_id,
+            peer_evaluation=setup.peer_evaluation if setup.peer_evaluation is not None else settings.phases.peer_evaluation,
+            final_consensus=setup.final_consensus if setup.final_consensus is not None else settings.phases.final_consensus,
+            synthesis_index=(
+                setup.synthesis_participant
+                if setup.synthesis_participant is not None
+                else settings.phases.synthesis_participant
+            ),
         )
         session.add(DebateMessage(speaker=SpeakerType.USER, display_name=self.prompts.user_label, content=topic))
         for p in participants:
@@ -216,7 +230,7 @@ class DebateEngine:
     # Whole debate
     # =================================================================== #
     async def run_debate(self, session: DebateSession) -> AsyncIterator[DebateEvent]:
-        """Openings, then the planned rounds, then final positions."""
+        """Openings, rounds, final positions, then (if enabled) peer evaluation and the consensus report."""
         async with aclosing(self.run_openings(session)) as events:
             async for event in events:
                 yield event
@@ -230,6 +244,16 @@ class DebateEngine:
         async with aclosing(self.run_final_positions(session)) as events:
             async for event in events:
                 yield event
+        if session.status is not SessionStatus.COMPLETED:
+            return
+        if session.peer_evaluation:
+            async with aclosing(self.run_peer_evaluation(session)) as events:
+                async for event in events:
+                    yield event
+        if session.final_consensus and session.status is SessionStatus.COMPLETED:
+            async with aclosing(self.run_consensus(session)) as events:
+                async for event in events:
+                    yield event
 
     # =================================================================== #
     # Phases
@@ -287,6 +311,63 @@ class DebateEngine:
         async with aclosing(self._concurrent_phase(session, TurnKind.FINAL_POSITION, SessionStatus.COMPLETED)) as events:
             async for event in events:
                 yield event
+
+    async def run_peer_evaluation(
+        self, session: DebateSession, only: list[int] | None = None
+    ) -> AsyncIterator[DebateEvent]:
+        """Each participant scores the other two (concurrently); then scores are aggregated.
+
+        ``only`` re-runs just those evaluators (used to retry a failed evaluation).
+        Evaluation calls do not count toward the chat limit.
+        """
+        self._require_status(session, SessionStatus.COMPLETED)
+        indexes = only if only is not None else [p.index for p in session.participants]
+        session.status = SessionStatus.RUNNING
+        finished = False
+        try:
+            yield DebateEvent(type=EventType.PHASE_STARTED, session_id=session.id, phase=ReportPhase.PEER_EVALUATION)
+            async with aclosing(_merge(self.evaluator.jobs(session, indexes))) as events:
+                async for event in events:
+                    yield event
+            result = self.evaluator.aggregate(session)
+            finished = True
+        finally:
+            session.status = SessionStatus.COMPLETED if finished else SessionStatus.STOPPED
+        winner = (
+            session.participants[result.winner_index].display_name
+            if result.winner_index is not None
+            else ("tie: " + ", ".join(session.participants[i].display_name for i in result.tied_indices))
+            if result.tied_indices
+            else "none (no evaluations succeeded)"
+        )
+        yield DebateEvent(
+            type=EventType.PHASE_COMPLETED,
+            session_id=session.id,
+            phase=ReportPhase.PEER_EVALUATION,
+            detail=f"Peer evaluation winner: {winner}",
+        )
+
+    async def retry_evaluation(self, session: DebateSession, evaluator_index: int) -> AsyncIterator[DebateEvent]:
+        if evaluator_index not in session.evaluation_failures:
+            raise DebateSetupError(f"participant {evaluator_index} has no failed evaluation to retry")
+        async with aclosing(self.run_peer_evaluation(session, only=[evaluator_index])) as events:
+            async for event in events:
+                yield event
+
+    async def run_consensus(self, session: DebateSession) -> AsyncIterator[DebateEvent]:
+        """Have the synthesis participant write the final report. Can be re-run if it failed."""
+        self._require_status(session, SessionStatus.COMPLETED)
+        session.status = SessionStatus.RUNNING
+        finished = False
+        try:
+            yield DebateEvent(type=EventType.PHASE_STARTED, session_id=session.id, phase=ReportPhase.CONSENSUS)
+            async with aclosing(self.consensus.run(session)) as events:
+                async for event in events:
+                    yield event
+            finished = True
+        finally:
+            session.status = SessionStatus.COMPLETED if finished else SessionStatus.STOPPED
+        yield DebateEvent(type=EventType.PHASE_COMPLETED, session_id=session.id, phase=ReportPhase.CONSENSUS)
 
     async def send_message(self, session: DebateSession, text: str) -> AsyncIterator[DebateEvent]:
         """Add a user message (follow-up, extra context, a challenge) and let each model reply in turn."""

@@ -11,8 +11,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 
-from src.models.configuration import TurnKind
-from src.models.schemas import DebateMessage, MessageStatus, Participant
+from src.models.configuration import ReportPhase, TurnKind
+from src.models.reports import ConsensusReport, EvaluationResult, PeerEvaluation
+from src.models.schemas import DebateMessage, MessageStatus, Participant, TokenUsage
 from src.prompts.prompt_manager import DebateContext
 from src.providers.base import BaseProvider
 
@@ -119,14 +120,23 @@ class DebateSession:
     plan: DebatePlan
     domain_id: str
     template_id: str
+    peer_evaluation: bool = True
+    final_consensus: bool = True
+    synthesis_index: int = 0
     transcript: list[DebateMessage] = field(default_factory=list)
+    evaluations: dict[int, PeerEvaluation] = field(default_factory=dict)  # by evaluator index
+    evaluation_failures: dict[int, str] = field(default_factory=dict)
+    evaluation: EvaluationResult | None = None  # aggregated scores and ranking
+    consensus: ConsensusReport | None = None
+    report_usage: list[TokenUsage] = field(default_factory=list)  # evaluation + consensus calls
     failed_turns: dict[int, FailedTurn] = field(default_factory=dict)
     status: SessionStatus = SessionStatus.CREATED
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     @property
     def total_tokens(self) -> int:
-        return sum(m.usage.total_tokens for m in self.transcript if m.usage)
+        chat = sum(m.usage.total_tokens for m in self.transcript if m.usage and m.kind is not ReportPhase.CONSENSUS)
+        return chat + sum(u.total_tokens for u in self.report_usage)
 
     @property
     def token_budget_left(self) -> int:

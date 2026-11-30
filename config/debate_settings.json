@@ -3,15 +3,28 @@
   "room_name": "AI Debate Room",
   "participants": {
     "count": 3,
-    "display_names": ["Model Alpha", "Model Beta", "Model Gamma"]
+    "display_names": [
+      "Model Alpha",
+      "Model Beta",
+      "Model Gamma"
+    ]
   },
-  "rounds": { "default": 3, "min": 1, "max": 10 },
+  "rounds": {
+    "default": 3,
+    "min": 1,
+    "max": 10
+  },
   "turn_limit": {
     "enabled": false,
     "max_turns_per_model": 5,
     "min": 2,
     "max": 30,
-    "counts": ["opening", "rebuttal", "final_position", "follow_up"]
+    "counts": [
+      "opening",
+      "rebuttal",
+      "final_position",
+      "follow_up"
+    ]
   },
   "generation_overrides": {
     "temperature": null,
@@ -29,5 +42,52 @@
     "retry_backoff_seconds": 2.0,
     "max_total_tokens_per_debate": 200000
   },
-  "streaming": { "enabled": true }
+  "streaming": {
+    "enabled": true
+  },
+  "evaluation": {
+    "dimensions": [
+      {
+        "id": "logical_reasoning",
+        "label": "Logical reasoning",
+        "description": "Sound, consistent arguments without fallacies."
+      },
+      {
+        "id": "technical_accuracy",
+        "label": "Technical accuracy",
+        "description": "Facts and technical claims are correct."
+      },
+      {
+        "id": "relevance",
+        "label": "Relevance",
+        "description": "Stays on the question and responds to the others."
+      },
+      {
+        "id": "evidence",
+        "label": "Evidence and supporting arguments",
+        "description": "Claims are backed by reasons, examples or data."
+      },
+      {
+        "id": "problem_solving",
+        "label": "Problem-solving ability",
+        "description": "Moves the group toward a workable answer."
+      },
+      {
+        "id": "practicality",
+        "label": "Practicality of proposed solutions",
+        "description": "Proposals could realistically be implemented."
+      },
+      {
+        "id": "contribution",
+        "label": "Contribution to the discussion",
+        "description": "Adds new ideas or improves others' ideas."
+      }
+    ],
+    "score_min": 1,
+    "score_max": 10,
+    "max_output_tokens": 1500,
+    "consensus_max_output_tokens": 2500,
+    "temperature": 0.2,
+    "json_repair_attempts": 1
+  }
 }

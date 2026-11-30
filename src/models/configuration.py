@@ -254,6 +254,13 @@ class TurnKind(str, Enum):
     FOLLOW_UP = "follow_up"
 
 
+class ReportPhase(str, Enum):
+    """Phases that produce structured reports rather than chat turns (never count toward the chat limit)."""
+
+    PEER_EVALUATION = "peer_evaluation"
+    CONSENSUS = "consensus"
+
+
 class ParticipantsSettings(StrictModel):
     count: Literal[3] = 3
     display_names: list[str] = Field(min_length=3, max_length=3)
@@ -325,6 +332,43 @@ class StreamingSettings(StrictModel):
     enabled: bool = True
 
 
+class EvaluationDimension(StrictModel):
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    label: str = Field(min_length=1)
+    description: str = ""
+
+
+def _default_dimensions() -> list[EvaluationDimension]:
+    return [
+        EvaluationDimension(id="logical_reasoning", label="Logical reasoning"),
+        EvaluationDimension(id="technical_accuracy", label="Technical accuracy"),
+        EvaluationDimension(id="relevance", label="Relevance"),
+        EvaluationDimension(id="evidence", label="Evidence and supporting arguments"),
+        EvaluationDimension(id="problem_solving", label="Problem-solving ability"),
+        EvaluationDimension(id="practicality", label="Practicality of proposed solutions"),
+        EvaluationDimension(id="contribution", label="Contribution to the discussion"),
+    ]
+
+
+class EvaluationSettings(StrictModel):
+    dimensions: list[EvaluationDimension] = Field(default_factory=_default_dimensions, min_length=1)
+    score_min: int = Field(default=1, ge=0)
+    score_max: int = Field(default=10, le=100)
+    max_output_tokens: int = Field(default=1500, gt=0, description="Reply limit for each peer evaluation.")
+    consensus_max_output_tokens: int = Field(default=2500, gt=0, description="Reply limit for the consensus report.")
+    temperature: float | None = Field(default=0.2, ge=0.0, le=2.0, description="Low temperature for consistent scoring.")
+    json_repair_attempts: int = Field(default=1, ge=0, le=3)
+
+    @model_validator(mode="after")
+    def _checks(self) -> EvaluationSettings:
+        if self.score_min >= self.score_max:
+            raise ValueError("score_min must be lower than score_max")
+        dupes = _duplicates([d.id for d in self.dimensions])
+        if dupes:
+            raise ValueError(f"duplicate evaluation dimension ids: {', '.join(dupes)}")
+        return self
+
+
 class DebateSettings(StrictModel):
     schema_version: Literal[1]
     room_name: str = Field(default="AI Debate Room", min_length=1)
@@ -335,6 +379,7 @@ class DebateSettings(StrictModel):
     phases: PhaseSettings = Field(default_factory=PhaseSettings)
     reliability: ReliabilitySettings = Field(default_factory=ReliabilitySettings)
     streaming: StreamingSettings = Field(default_factory=StreamingSettings)
+    evaluation: EvaluationSettings = Field(default_factory=EvaluationSettings)
 
 
 # --------------------------------------------------------------------------- #
@@ -407,11 +452,39 @@ class TranscriptPrompts(StrictModel):
         return self
 
 
+REPORT_PLACEHOLDERS = {
+    "peer_evaluation": PARTICIPANT_PLACEHOLDERS
+    | {"topic", "others", "dimensions", "criteria", "score_min", "score_max", "json_format"},
+    "consensus_system": frozenset({"display_name", "model_name", "domain_name", "roster"}),
+    "consensus": frozenset({"topic", "roster", "criteria", "transcript", "json_format"}),
+    "json_repair": frozenset({"error", "json_format"}),
+}
+
+
+class ReportPrompts(StrictModel):
+    peer_evaluation: str = Field(min_length=1)
+    consensus_system: str = Field(min_length=1)
+    consensus: str = Field(min_length=1)
+    json_repair: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _placeholders(self) -> ReportPrompts:
+        for name, allowed in REPORT_PLACEHOLDERS.items():
+            _check_placeholders(getattr(self, name), allowed, f"reports.{name}")
+        for name in ("peer_evaluation", "consensus", "json_repair"):
+            if "json_format" not in template_fields(getattr(self, name)):
+                raise ValueError(f"reports.{name} must include {{json_format}} so the model knows the expected JSON")
+        if "transcript" not in template_fields(self.consensus):
+            raise ValueError("reports.consensus must include {transcript}")
+        return self
+
+
 class PromptsFile(StrictModel):
     schema_version: Literal[1]
     system: str = Field(min_length=1)
     phases: dict[TurnKind, str]
     transcript: TranscriptPrompts = Field(default_factory=TranscriptPrompts)
+    reports: ReportPrompts
 
     @model_validator(mode="after")
     def _checks(self) -> PromptsFile:

@@ -100,3 +100,45 @@ class ConversationManager:
                 budget,
             )
         return [system, *body, final]
+
+    def render_transcript(
+        self,
+        roster: list[Participant],
+        history: list[DebateMessage],
+        budget_tokens: int,
+        keep_ids: set[str] | frozenset[str] = frozenset(),
+    ) -> str:
+        """Render the debate as labelled plain text for a moderator (used for the consensus report).
+
+        The topic and messages in ``keep_ids`` (the final positions) are always included;
+        the newest of the remaining messages fill the rest of the budget.
+        """
+        visible = [m for m in history if m.speaker is SpeakerType.USER or m.is_model_text]
+
+        def line(m: DebateMessage) -> str:
+            if m.speaker is SpeakerType.USER:
+                return f"[{self.prompts.user_label}]\n{m.content}"
+            tag = m.kind.value.replace("_", " ") if m.kind else "message"
+            if m.round:
+                tag = f"round {m.round}"
+            return f"[{self.prompts.participant_label(roster[m.participant_index])}, {tag}]\n{m.content}"  # type: ignore[index]
+
+        lines = [line(m) for m in visible]
+        pinned = {i for i, m in enumerate(visible) if m.id in keep_ids}
+        if visible and visible[0].speaker is SpeakerType.USER:
+            pinned.add(0)
+        remaining = budget_tokens - sum(estimate_tokens(lines[i]) for i in pinned)
+        selected = set(pinned)
+        for i in range(len(lines) - 1, -1, -1):
+            if i in selected:
+                continue
+            cost = estimate_tokens(lines[i])
+            if cost > remaining:
+                break
+            selected.add(i)
+            remaining -= cost
+        dropped = len(lines) - len(selected)
+        body = [lines[i] for i in sorted(selected)]
+        if dropped:
+            body.insert(1 if 0 in pinned else 0, f"[{dropped} earlier message(s) omitted to fit the input limit]")
+        return "\n\n".join(body)

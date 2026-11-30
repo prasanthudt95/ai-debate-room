@@ -21,6 +21,7 @@ from src.models.configuration import ProviderConfig, ProviderType
 from src.models.schemas import ChatMessage, EventType, LLMRequest, Role
 from src.orchestration.debate_engine import DebateEngine, DebateSetup, DebateSetupError
 from src.providers.base import ProviderError
+from src.providers.demo_responder import demo_responder
 from src.providers.mock_provider import MockProvider
 from src.providers.provider_factory import build_provider
 
@@ -96,15 +97,9 @@ async def _ping(args: argparse.Namespace) -> int:
 
 
 def _mock_builder(cfg, model_id):
-    """Offline demo provider: canned replies, no API keys."""
+    """Offline demo provider: canned replies (and valid report JSON), no API keys."""
     model = cfg.get_model(model_id)
-    counter = {"n": 0}
-
-    def reply(request):
-        counter["n"] += 1
-        return f"(mock reply {counter['n']} from {model.display_name})"
-
-    return MockProvider(model, ProviderConfig(type=ProviderType.MOCK), script=[reply] * 1000)
+    return MockProvider(model, ProviderConfig(type=ProviderType.MOCK), script=[demo_responder(model.display_name)] * 1000)
 
 
 PHASE_TITLES = {
@@ -112,7 +107,23 @@ PHASE_TITLES = {
     "rebuttal": "DEBATE ROUNDS",
     "final_position": "FINAL POSITIONS",
     "follow_up": "FOLLOW-UP",
+    "peer_evaluation": "PEER EVALUATION",
+    "consensus": "FINAL CONSENSUS",
 }
+
+
+def _print_standings(session) -> None:
+    result = session.evaluation
+    if result is None:
+        return
+    print("\nRank  Participant      Model                Avg score  MVP votes  Evaluations")
+    for s in result.standings:
+        rank = s.rank if s.rank is not None else "-"
+        score = f"{s.average_score:.2f}" if s.average_score is not None else "n/a"
+        print(f"{rank!s:<5} {s.display_name:<16} {s.model_id:<20} {score:<10} {s.most_valuable_votes:<10} {s.evaluations_received}")
+    for index, reason in result.failures.items():
+        print(f"  ! evaluation by {session.participants[index].display_name} failed: {reason}")
+    print(f"({result.note})")
 
 
 async def _print_events(events, names: dict[int, str]) -> None:
@@ -122,12 +133,18 @@ async def _print_events(events, names: dict[int, str]) -> None:
             print(f"\n########## {PHASE_TITLES.get(event.phase.value, event.phase.value)} ##########")
             if event.detail:
                 print(f"(note) {event.detail}")
+        elif event.type is EventType.PHASE_COMPLETED and event.detail:
+            print(f"(result) {event.detail}")
         elif event.type is EventType.TURN_STARTED:
             print(f"... {name} is thinking")
+        elif event.type is EventType.TURN_COMPLETED and event.message is None and event.detail:
+            print(f"=== {name}: {event.detail}")
         elif event.type is EventType.TURN_COMPLETED and event.message:
             m = event.message
             label = "estimated" if m.usage and m.usage.estimated else "reported"
             where = f"round {m.round}, " if m.round else ""
+            if m.latency_ms is None:
+                m = m.model_copy(update={"latency_ms": 0.0})
             tokens = m.usage.total_tokens if m.usage else 0
             print(f"\n=== {name}  ({where}{m.latency_ms:.0f} ms, {tokens} tokens {label})\n{m.content}\n")
         elif event.type in (EventType.TURN_FAILED, EventType.TURN_SKIPPED) and event.message:
@@ -145,6 +162,9 @@ async def _debate(args: argparse.Namespace) -> int:
         turn_limit_enabled=True if getattr(args, "chat_limit", None) else None,
         max_turns_per_model=getattr(args, "chat_limit", None),
         stream=not args.no_stream,
+        peer_evaluation=False if getattr(args, "no_evaluation", False) else None,
+        final_consensus=False if getattr(args, "no_consensus", False) else None,
+        synthesis_participant=getattr(args, "synthesis", None),
     )
     session = engine.start_debate(setup, args.topic)
     names = {
@@ -157,6 +177,7 @@ async def _debate(args: argparse.Namespace) -> int:
             await _print_events(engine.run_openings(session), names)
         else:
             await _print_events(engine.run_debate(session), names)
+            _print_standings(session)
             for message in args.follow_up or []:
                 print(f"\n>>> User: {message}")
                 await _print_events(engine.send_message(session, message), names)
@@ -193,6 +214,9 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--rounds", type=int, default=None)
             p.add_argument("--chat-limit", type=int, default=None, help="max turns per model")
             p.add_argument("--follow-up", action="append", help="a follow-up message after the debate (repeatable)")
+            p.add_argument("--no-evaluation", action="store_true", help="skip peer evaluation")
+            p.add_argument("--no-consensus", action="store_true", help="skip the consensus report")
+            p.add_argument("--synthesis", type=int, choices=[0, 1, 2], help="participant (0-2) who writes the report")
     args = parser.parse_args(argv)
 
     logging.basicConfig(

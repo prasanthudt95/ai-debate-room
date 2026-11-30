@@ -38,7 +38,7 @@ class PromptManager:
     def trimmed_notice(self, count: int, participant: Participant) -> str:
         return self.prompts.transcript.trimmed_notice.format(count=count, display_name=participant.display_name)
 
-    def _participant_values(
+    def participant_values(
         self, participant: Participant, roster: list[Participant], context: DebateContext
     ) -> dict[str, object]:
         return {
@@ -55,7 +55,7 @@ class PromptManager:
         }
 
     def system_prompt(self, participant: Participant, roster: list[Participant], context: DebateContext) -> str:
-        return self.prompts.system.format(**self._participant_values(participant, roster, context))
+        return self.prompts.system.format(**self.participant_values(participant, roster, context))
 
     def has_phase(self, kind: TurnKind) -> bool:
         return kind in self.prompts.phases
@@ -71,7 +71,7 @@ class PromptManager:
         if kind not in self.prompts.phases:
             raise KeyError(f"prompts.json has no template for phase '{kind.value}'")
         values = {
-            **self._participant_values(participant, roster, context),
+            **self.participant_values(participant, roster, context),
             "topic": context.topic,
             "round": "",
             "total_rounds": "",

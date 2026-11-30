@@ -111,7 +111,7 @@ class StreamChunk(BaseModel):
 import uuid  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 
-from src.models.configuration import GenerationSettings, ModelConfig, Personality, TurnKind  # noqa: E402
+from src.models.configuration import GenerationSettings, ModelConfig, Personality, ReportPhase, TurnKind  # noqa: E402
 
 
 def _new_id() -> str:
@@ -145,7 +145,7 @@ class DebateMessage(BaseModel):
     content: str
     participant_index: int | None = None
     model_id: str | None = None
-    kind: TurnKind | None = None
+    kind: TurnKind | ReportPhase | None = None
     round: int | None = None
     status: MessageStatus = MessageStatus.OK
     error_type: str | None = None
@@ -186,7 +186,7 @@ class DebateEvent(BaseModel):
 
     type: EventType
     session_id: str
-    phase: TurnKind | None = None
+    phase: TurnKind | ReportPhase | None = None
     participant_index: int | None = None
     delta: str = ""
     message: DebateMessage | None = None

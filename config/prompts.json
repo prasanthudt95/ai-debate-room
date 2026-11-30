@@ -11,5 +11,11 @@
     "participant_label": "{display_name} ({personality_name})",
     "user_label": "User",
     "trimmed_notice": "[{count} earlier message(s) omitted to fit {display_name}'s input limit]"
+  },
+  "reports": {
+    "peer_evaluation": "The debate is over. As {display_name}, evaluate the other two participants: {others}. Do not evaluate yourself.\n\nDebate question: {topic}\n\nScore each of them from {score_min} (poor) to {score_max} (excellent) on these dimensions:\n{dimensions}\n{criteria}\nJudge the quality of their reasoning and contributions, not whether they agreed with you. Base every judgement on what they actually said in the debate above.\n\nReply with JSON only, no other text, in exactly this format:\n{json_format}",
+    "consensus_system": "You are {display_name} ({model_name}), and you have been asked to act as the neutral moderator who writes the final report of a debate in the \"{domain_name}\" domain between {roster}. Set aside the role you played in the debate. Report fairly on every participant, including yourself, and be honest about disagreements.",
+    "consensus": "Write the final consolidated report for this debate.\n\nDebate question: {topic}\nParticipants: {roster}\n{criteria}\nFull debate transcript:\n<<<\n{transcript}\n>>>\n\nRules:\n- Only report ideas that appear in the transcript; do not invent new arguments or attribute words to anyone that they did not say.\n- Set consensus_status to \"full\" only if all three participants' final positions agree on the recommendation, \"partial\" if they agree on some points but not all, and \"none\" if they do not agree.\n- Set recommendation_basis to \"consensus\" only when consensus_status is \"full\". Otherwise it is \"synthesis_judgement\": your own recommendation as moderator, which must explain how it weighs the disagreements.\n\nReply with JSON only, no other text, in exactly this format:\n{json_format}",
+    "json_repair": "Your previous reply could not be used: {error}\n\nReply again with JSON only (no explanations, no code fences), in exactly this format:\n{json_format}"
   }
 }

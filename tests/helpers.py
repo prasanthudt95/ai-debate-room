@@ -62,3 +62,94 @@ async def collect(gen) -> list:
 def numbered(label: str, count: int = 30) -> list:
     """Script steps that reply "<label> reply 1", "<label> reply 2", ..."""
     return [lambda request, n=n: f"{label} reply {n}" for n in range(1, count + 1)]
+
+
+# --------------------------------------------------------------------------- #
+# Mocks that answer evaluation and consensus requests with JSON
+# --------------------------------------------------------------------------- #
+
+import json  # noqa: E402
+
+PARTICIPANT_NAMES = ["Model Alpha", "Model Beta", "Model Gamma"]
+DIMENSIONS = [
+    "logical_reasoning", "technical_accuracy", "relevance", "evidence",
+    "problem_solving", "practicality", "contribution",
+]
+
+
+def evaluation_json(self_name: str, scores: dict[str, float], mvp: str, insight: str = "the event-correlation layer") -> str:
+    return json.dumps(
+        {
+            "evaluations": [
+                {
+                    "participant": name,
+                    "scores": {d: score for d in DIMENSIONS},
+                    "strengths": [f"{name} was clear"],
+                    "weaknesses": [f"{name} lacked data"],
+                }
+                for name, score in scores.items()
+                if name != self_name
+            ],
+            "most_valuable_participant": mvp,
+            "most_valuable_insight": insight,
+            "reasoning": f"{self_name}'s reasoning",
+        }
+    )
+
+
+def consensus_json(status: str = "partial", basis: str = "synthesis_judgement", names=PARTICIPANT_NAMES) -> str:
+    return json.dumps(
+        {
+            "position_summaries": [{"participant": n, "summary": f"{n} backs a hybrid design"} for n in names],
+            "strongest_arguments": ["Hybrid keeps deterministic alerts (Model Beta)"],
+            "key_disagreements": ["How fast to phase out thresholds"],
+            "contributions": [{"participant": n, "ideas": [f"idea from {n}"]} for n in names],
+            "agreed_points": ["Do not fully replace threshold monitoring"],
+            "consensus_status": status,
+            "recommended_solution": "Adopt a hybrid architecture with an event-correlation layer.",
+            "recommendation_basis": basis,
+            "alternative_solutions": ["Stay threshold-only"],
+            "risks_and_limitations": ["False positives"],
+            "confidence": "medium",
+            "unresolved_uncertainties": ["Cost of the correlation layer"],
+        }
+    )
+
+
+def is_evaluation_request(request) -> bool:
+    return '"most_valuable_participant"' in request.messages[-1].content
+
+
+def is_consensus_request(request) -> bool:
+    return '"consensus_status"' in request.messages[-1].content
+
+
+def smart_script(
+    label: str,
+    self_name: str,
+    scores: dict[str, float] | None = None,
+    mvp: str | None = None,
+    consensus: str | None = None,
+    bad_evaluations: int = 0,
+    count: int = 60,
+) -> list:
+    """Replies with debate text, or evaluation/consensus JSON when asked for it.
+
+    ``bad_evaluations`` makes the first N evaluation replies malformed, to test repair.
+    """
+    scores = scores or {n: 7 for n in PARTICIPANT_NAMES}
+    mvp = mvp or next(n for n in PARTICIPANT_NAMES if n != self_name)
+    state = {"turn": 0, "bad": bad_evaluations}
+
+    def reply(request):
+        if is_evaluation_request(request):
+            if state["bad"] > 0:
+                state["bad"] -= 1
+                return "Sure! Here are my scores: {not valid json"
+            return evaluation_json(self_name, scores, mvp)
+        if is_consensus_request(request):
+            return consensus or consensus_json()
+        state["turn"] += 1
+        return f"{label} reply {state['turn']}"
+
+    return [reply] * count

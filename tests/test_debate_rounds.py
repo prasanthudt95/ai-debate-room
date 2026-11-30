@@ -27,7 +27,9 @@ def numbered_fleet(**options) -> MockFleet:
 
 
 def setup_for(**kwargs) -> DebateSetup:
-    return DebateSetup(**{"domain_id": "software_engineering", "model_ids": MODELS, **kwargs})
+    """Debate-only setup: peer evaluation and consensus are covered in test_evaluation.py."""
+    defaults = {"domain_id": "software_engineering", "model_ids": MODELS, "peer_evaluation": False, "final_consensus": False}
+    return DebateSetup(**{**defaults, **kwargs})
 
 
 def turns(session, kind: TurnKind):
